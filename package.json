@@ -1,0 +1,10 @@
+{
+  "name": "lanscan",
+  "version": "0.0.1",
+  "description": "Command-line scanner for your own home or office network: runs the ARTEX scanner in a local container with your own LLM key.",
+  "type": "module",
+  "private": true,
+  "bin": { "lanscan": "bin/lanscan.js" },
+  "engines": { "node": ">=24" },
+  "scripts": { "test": "node --test tests/*.test.mjs" }
+}

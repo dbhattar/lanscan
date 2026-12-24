@@ -1,0 +1,35 @@
+# EXPERIMENT (spike): a minimal ARTEX image for scanning a private network from the command line.
+# The ARTEX program and helper binaries and the pinned recon tools are copied out of the published ARTEX image
+# (unchanged); the 2.8 GB BBOT environment, the Playwright browsers and the password crackers are left out.
+# Build (for the spike the full image is a local tag): docker build -f Dockerfile.min --build-arg FULL=<full image> -t lanscan-artex-min .
+ARG FULL=ghcr.io/baarai/artex:0.7.2
+FROM ${FULL} AS full
+
+FROM debian:bookworm-slim
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+      ca-certificates curl wget jq ripgrep dnsutils iputils-ping netcat-openbsd whois \
+      nmap arp-scan arping fping iproute2 net-tools nfs-common openssh-client ssh-audit sshpass hydra \
+      python3 python3-requests python3-bs4 python3-lxml python3-paramiko python3-impacket python3-scapy sqlite3 xxd \
+      postgresql-15 postgresql-client-15 libcap2-bin \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -g 10001 artex-exec && useradd -u 10001 -g 10001 -d /tmp -s /usr/sbin/nologin artex-exec
+# ARTEX itself (the helper programs of its multi-container mode, such as the egress proxy and the worker wrapper, ship in other images).
+COPY --from=full /app/artex /app/start.sh /app/
+COPY --from=full /app/skills /app/skills
+# Web tools the agent uses against devices that serve HTTP (router and camera pages, NAS consoles) and the baked template and word lists.
+COPY --from=full /usr/local/bin/nuclei /usr/local/bin/httpx /usr/local/bin/ffuf /usr/local/bin/katana /usr/local/bin/
+COPY --from=full /opt/nuclei-templates /opt/nuclei-templates
+COPY --from=full /opt/sqlmap /opt/sqlmap
+COPY --from=full /opt/wordlists /opt/wordlists
+# Raw-packet tools (SYN scan, ARP discovery) for the unprivileged user: file capabilities on the binaries, used only when the container is started with
+# NET_RAW and NET_ADMIN in its bounding set and WITHOUT no-new-privileges (which makes the kernel ignore file capabilities). Verified as an added layer.
+RUN for b in nmap arp-scan arping; do setcap cap_net_raw,cap_net_admin+eip "$(command -v $b)"; done
+RUN ln -s /opt/sqlmap/sqlmap.py /usr/local/bin/sqlmap && mkdir -p /etc/postgresql-common && printf 'create_main_cluster = false\n' > /etc/postgresql-common/createcluster.conf
+COPY --chmod=0755 entrypoint.sh /usr/local/bin/artex-sandbox-entrypoint.sh
+RUN mkdir -p /data/artex /app/data /app/keys && chown 10001:10001 /data/artex /app/data /app/keys && chmod 711 /data/artex
+WORKDIR /app
+ENV ARTEX_SANDBOX=off ARTEX_ALLOW_UNISOLATED=1 ARTEX_UPDATE_CHECK=0 HOME=/tmp NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD=true WORDLISTS_DIR=/opt/wordlists FFUF_WORDLISTS_DIR=/opt/wordlists
+USER 10001:10001
+EXPOSE 8787
+ENTRYPOINT ["/usr/local/bin/artex-sandbox-entrypoint.sh"]

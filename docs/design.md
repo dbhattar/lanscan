@@ -1,0 +1,62 @@
+# Design and threat model
+
+Status 2026-12-24: the command line exists (`scan`, `setup`, `doctor`, `clean`) and is tested with fakes. It has had **one partial live run** (see "Verified"). Nothing here is a finished product.
+
+## What it is
+
+`lanscan` runs the ARTEX scanner (an AI-driven penetration-testing program) in a local Docker container, against private addresses the person names, using the person's own model API key, and writes a report to a local folder. No server of ours is involved: the tool talks to Docker on the person's machine and to the model provider the person chose.
+
+```mermaid
+flowchart LR
+  P[Person<br/>terminal] --> C[lanscan CLI<br/>validates targets<br/>asks confirmation]
+  C --> D[Docker on this machine]
+  subgraph D[Docker network lanscan-net-ID]
+    S[Scanner container<br/>ARTEX plus network tools<br/>holds a random token only]
+    M[Model proxy container<br/>holds the real key<br/>counts and caps tokens]
+  end
+  S -- model calls with token --> M
+  M -- real key --> L[Model provider<br/>chosen by the person]
+  S -- probes --> N[Private addresses<br/>named by the person]
+  C -- API on 127.0.0.1 --> S
+  C --> R[Results folder<br/>report.md findings.json run.json]
+```
+
+## Rules the tool enforces (each has a test that fails without it)
+
+1. **Targets are private IP addresses or ranges only** ([targets.js](../src/targets.js)): 10/8, 172.16/12, 192.168/16, fc00::/7. No names, no other spellings of an address, no loopback, link-local (cloud metadata), CGNAT, public or reserved ranges, at most 1,024 addresses and 20 targets, ranges on their network boundary.
+2. **A person confirms before anything starts**: the plan (targets, size, model, where the data goes) is shown and the person types a fixed sentence, or passes `--i-am-authorised` in a script.
+3. **The scanner never sees the model key.** The key goes into a separate proxy container by file copy (never on a command line or in an environment variable of the scanner); the scanner gets a random per-scan token. The proxy forwards to the one configured model, counts tokens from the provider's own usage figures, and answers 429 when the budget is spent. The CLI also stops the scan then.
+4. **The scanner container is locked down**: all capabilities dropped, no-new-privileges, read-only root, no Docker socket, no host path mounted, memory, CPU and process limits, its port published on 127.0.0.1 only. `--raw` is an explicit opt-in that adds `NET_RAW` and `NET_ADMIN` and removes no-new-privileges, because raw-packet tools need both ([research-minimal-image.md](research-minimal-image.md)).
+5. **Everything made is removed** at the end of every run, including failed, stopped and interrupted ones; `lanscan clean` removes leftovers from a crash. Only objects named `lanscan-*` are ever touched.
+6. **Results are untrusted text.** Findings and ARTEX's report go through the same sanitiser as in the hosted service (plain text, bounded, control and direction characters removed, credential-like values masked); the Markdown file puts the scanner's report in a code fence; the folder and files are readable only by the person.
+
+## What it does NOT limit (read this)
+
+- **The scanner is not firewalled.** On a normal Docker network the container can reach the rest of the LAN and the internet. Staying inside the named addresses is something the model is **asked** to do (the task says so in words); nothing enforces it at the network level. A prompt-injected or confused agent could probe other devices. Enforcing it means either ARTEX's own multi-container mode (workers with no default route behind a scope-enforcing egress proxy; needs the Docker socket and more images) or a firewall rule on the Docker host; neither is built. This is the main open safety item.
+- **Data leaves the machine.** What the scanner sees (addresses, banners, page text, anything it finds) is sent to the model provider. A local model avoids that (`--base-url http://localhost:11434/v1`); its quality for this work is unknown.
+- **Active scanning can upset devices** (old routers, printers, cameras, medical or industrial equipment). The task asks for modest rates and no denial-of-service tests; that is also a request, not a guarantee.
+- **The authorisation step is a sentence, not a check.** Nothing proves the person may test the network. On a shared office network the person must have the owner's permission.
+- Credential masking in findings is pattern-based best effort, as in the hosted service.
+
+## Decisions and why
+
+- **Docker, not a bundled VM or a native build**, for the first version: the scanner and its tools are Linux programs, and Docker is how our hosted service already runs them. The cost is that the person needs Docker.
+- **A minimal scanner image** (1.5 GB instead of 8 GB; [research-minimal-image.md](research-minimal-image.md)) built from the published ARTEX image's contents.
+- **A separate proxy container** instead of giving the scanner the key: a scan runs commands generated by a model from text written by unknown devices, so the key must not be in reach of those commands.
+- **No dependencies** (Node 24 only), so there is nothing to audit but this repository.
+- **Licence:** not chosen. ARTEX is AGPL-3.0; this repository contains none of its code, only a Dockerfile that copies files out of its published image at build time. Redistributing that image or an installer that bundles it needs a decision and legal advice before any release.
+
+## Verified
+
+- Unit tests with fakes: target validation (accept and refuse tables), the proxy against a fake upstream (key swap, token check, budget by usage, streaming, model restriction), the orchestrator (finish, budget stop, time limit, interrupt, dead scanner, start failure, Docker failure half way, unreadable findings: every path ends with nothing left behind), the key's path (not in any argument, not in the scanner's environment or task, temporary file removed), the scanner container's flags (and exactly what `--raw` changes), configuration and key-file permissions, result files and permissions, the CLI's refusals and confirmation, the Docker wrapper's name guard.
+- The minimal image starts, signs in and has its tools under the same restrictions as a hosted sandbox ([research-minimal-image.md](research-minimal-image.md)).
+- **Live plumbing run** (2026-12-24, Lima VM aarch64, Docker with runc, the minimal image, a throwaway web target on the Docker bridge, `lanscan scan 172.17.0.2 --depth quick --minutes 5 --budget 300000`): the CLI made the network, the proxy container and the scanner container, the scanner signed in and accepted the task, the CLI read the proxy's budget ("0 of 300,000 tokens used"), collected results, wrote the four files, and left **no** container, network or volume behind. The scan ended `failed` (`backend_failed`) with 0 tokens because the model provider answered 403 to the proxy (the key in use was rejected, as it had been that morning); the run therefore shows the plumbing, not a scan. **It found a real bug the fake Docker hid:** a key file copied with `docker cp` is owned by the host user inside the container, and the proxy (root, no capabilities) could not read a mode 0600 file, so it crashed and the first run went on with no model at all and no warning. Fixed (the temporary key file is readable, inside a private folder) and the CLI now fails at once, with the proxy's last log line, if the proxy does not start or dies; each has a test.
+- **Mutation checks:** twelve deliberate breakages (key put on a command line, key given to the scanner, key file unreadable, no cleanup, no-new-privileges dropped, a public range allowed, a range's end not checked, the size cap removed, the confirmation skipped, the budget not enforced, the proxy token not checked, the Docker name guard off) each made at least one test fail.
+- **What ARTEX's report looks like when the scan did no work:** a Markdown document headed "Penetration Test Report" with the sections Summary, Findings and "Coverage gaps" (headings only recorded here, not the text). That is evidence for the hosted service's report page too: a clean scan's report is expected to say what was not covered.
+
+## Not verified
+
+- **A scan that actually finds something.** The only model key available during development was rejected by its provider (HTTP 403), so no model-driven scan has run with this tool. Whether the minimal image misses a tool the agent expects, how long a scan takes, what it costs in tokens, and how good its findings are on devices (rather than web applications) are all unknown.
+- macOS and Windows with Docker Desktop (the network there is NAT behind a VM: ARP discovery cannot see the real LAN, and containers may not reach every LAN address); amd64; Podman.
+- A local model.
+- Whether ARTEX's `coverage_profile: recon_surface` and goal wording suit network targets (it was designed and used for web hosts).

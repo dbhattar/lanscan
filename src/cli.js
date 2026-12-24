@@ -1,0 +1,136 @@
+// The command line: scan, setup, doctor, clean. `main` takes its input and output as arguments so tests can drive it without a terminal or a Docker.
+import { parseArgs } from 'node:util';
+import { createInterface } from 'node:readline/promises';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ArtexClient } from './artex.js';
+import { ConfigError, resolveLlm } from './config.js';
+import { Docker } from './docker.js';
+import { writeResults } from './report.js';
+import { IMAGES, planOf, runScan } from './scan.js';
+import { DEPTHS } from './task.js';
+import { TargetError, parseTargets } from './targets.js';
+
+export const VERSION = '0.0.1';
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const SCANNER_BASE = 'ghcr.io/baarai/artex:0.7.2@sha256:0ce5e399e215a98cc071cca93f26eeb44fbcf2636aad65e6566e7b35770e3dae';
+export const CONFIRM = 'I own this network or may test it';
+
+const HELP = `lanscan ${VERSION}: scan your own home or office network for weaknesses, with an AI scanner (ARTEX) in a local container and your own model key.
+
+Usage:
+  lanscan scan TARGET... [options]    scan private addresses, e.g. 192.168.1.0/24 or 10.0.0.5
+  lanscan setup                       build the scanner image once (downloads about 9 GB of base layers, then keeps 1.5 GB)
+  lanscan doctor                      check that Docker, the image and the model settings are in place
+  lanscan clean [--yes]               remove containers, networks and volumes a stopped run left behind
+
+scan options:
+  --exclude ADDR      leave this address or range out (repeatable; must be inside a target)
+  --depth quick|standard|deep         10, 30 or 60 minutes and 1.05M, 3M or 6M model tokens (default standard)
+  --minutes N         time limit, 5 to 480          --budget N   model tokens allowed
+  --provider openai|openrouter        or --base-url URL for another OpenAI-compatible API (a local model works)
+  --model NAME        the model to use              --key-file FILE   a file only you can read (or set LANSCAN_API_KEY)
+  --out DIR           where results go (default ./lanscan-reports)
+  --raw               allow SYN and ARP scans: adds two Linux capabilities and drops one hardening option for the scanner container
+  --i-am-authorised   do not ask for the confirmation (for scripts); you are still responsible for the network you name
+
+Only private address ranges (10/8, 172.16/12, 192.168/16, fc00::/7) are accepted. Scan only networks you own or have written permission to test.`;
+
+export async function main(argv, { out = (s) => process.stdout.write(`${s}\n`), err = (s) => process.stderr.write(`${s}\n`), ask, signal, docker = new Docker(), env = process.env, runner = runScan, cwd = process.cwd() } = {}) {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv, allowPositionals: true, strict: true,
+      options: {
+        help: { type: 'boolean', short: 'h' }, version: { type: 'boolean' }, yes: { type: 'boolean' }, raw: { type: 'boolean' }, 'i-am-authorised': { type: 'boolean' },
+        exclude: { type: 'string', multiple: true }, depth: { type: 'string' }, minutes: { type: 'string' }, budget: { type: 'string' }, provider: { type: 'string' },
+        'base-url': { type: 'string' }, model: { type: 'string' }, 'key-file': { type: 'string' }, out: { type: 'string' },
+      },
+    });
+  } catch (e) { err(`${e.message}\n\nRun: lanscan --help`); return 2; }
+  const { values: v, positionals: [cmd, ...rest] } = parsed;
+  if (v.version) { out(VERSION); return 0; }
+  if (v.help || !cmd || cmd === 'help') { out(HELP); return cmd || v.help ? 0 : 2; }
+  try {
+    if (cmd === 'scan') return await scanCommand(rest, v, { out, err, ask, signal, docker, env, runner, cwd });
+    if (cmd === 'setup') return await setupCommand(docker, out);
+    if (cmd === 'doctor') return await doctorCommand(docker, v, env, out);
+    if (cmd === 'clean') return await cleanCommand(docker, v, out);
+    err(`Unknown command "${String(cmd).slice(0, 20)}".\n\n${HELP}`); return 2;
+  } catch (e) {
+    if (e instanceof TargetError || e instanceof ConfigError) { err(e.message); return 2; }
+    err(`Failed: ${e.message}`); return 1;
+  }
+}
+
+const whole = (s, name, lo, hi) => { if (s === undefined) return undefined; if (!/^[1-9]\d{0,9}$/.test(s) || Number(s) < lo || Number(s) > hi) throw new ConfigError(`${name} must be a whole number from ${lo} to ${hi}.`); return Number(s); };
+
+async function scanCommand(targets, v, { out, err, ask, signal, docker, env, runner, cwd }) {
+  const parsed = parseTargets(targets, v.exclude ?? []);
+  const depth = v.depth ?? 'standard';
+  if (!Object.hasOwn(DEPTHS, depth)) throw new ConfigError('The depth must be quick, standard or deep.');
+  const llm = resolveLlm({ flags: { provider: v.provider, baseUrl: v['base-url'], model: v.model, keyFile: v['key-file'] }, env });
+  const plan = planOf({ parsed, depth, minutes: whole(v.minutes, '--minutes', 5, 480), budget: whole(v.budget, '--budget', 10_000, 100_000_000), llm, raw: v.raw === true });
+  try { await docker.version(); } catch { err('Docker is not running or not installed. Start Docker and try again (lanscan doctor shows more).'); return 1; }
+  if (!(await docker.hasImage(IMAGES.scanner))) { err('The scanner image is not built yet. Run: lanscan setup'); return 1; }
+
+  out(`About to scan ${plan.targetsText} (${plan.total} address${plan.total === 1 ? '' : 'es'})${plan.excludes.length ? `, leaving out ${plan.excludesText}` : ''}.`);
+  out(`  depth ${plan.depthLabel}: up to ${plan.minutes} minutes and ${plan.budget.toLocaleString('en')} model tokens, model ${llm.model} at ${llm.provider}`);
+  out(`  The scanner will probe these devices actively, and what it sees (addresses, service banners, page text) is sent to ${llm.provider}.`);
+  if (plan.raw) out('  --raw: the scanner container gets NET_RAW and NET_ADMIN and runs without no-new-privileges.');
+  out('  Some devices (old routers, printers, cameras) misbehave when scanned. Scan only a network you own or may test.');
+  if (v['i-am-authorised'] !== true) {
+    if (!ask) { err('This needs your confirmation but there is no terminal. Re-run with --i-am-authorised if you are allowed to scan this network.'); return 2; }
+    const answer = (await ask(`Type "${CONFIRM}" to continue: `)).trim();
+    if (answer !== CONFIRM) { err('Not confirmed. Nothing was started.'); return 2; }
+  }
+  const run = await runner(plan, { docker, makeArtex: (port) => new ArtexClient({ port }), makeBudget: makeBudgetReader, log: (s) => out(s), signal });
+  const dir = writeResults(resolve(cwd, v.out ?? 'lanscan-reports'), run);
+  out(`\n${run.status === 'done' ? 'Finished' : run.status === 'stopped' ? `Stopped (${run.reason})` : `Failed (${run.reason})`}: ${run.findings.length} finding${run.findings.length === 1 ? '' : 's'}${run.usage ? `, ${run.usage.used.toLocaleString('en')} model tokens used` : ''}.`);
+  out(`Results: ${dir}${run.report ? '' : '  (the scanner wrote no report)'}`);
+  return run.status === 'done' ? 0 : run.status === 'stopped' ? 0 : 1;
+}
+
+export function makeBudgetReader(port, token) {
+  return { async read() {
+    const r = await fetch(`http://127.0.0.1:${port}/_budget`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) });
+    if (!r.ok) throw new Error(`budget ${r.status}`);
+    return r.json();
+  } };
+}
+
+async function setupCommand(docker, out) {
+  await docker.version();
+  out(`Building ${IMAGES.scanner} from the ARTEX 0.7.2 image (pinned by digest). The first build downloads about 9 GB and takes several minutes; the image kept is about 1.5 GB.`);
+  await docker.build({ tag: IMAGES.scanner, dir: join(ROOT, 'docker'), file: join(ROOT, 'docker', 'Dockerfile.min'), args: { FULL: SCANNER_BASE } });
+  out('Done. Next: lanscan doctor');
+  return 0;
+}
+
+async function doctorCommand(docker, v, env, out) {
+  let bad = 0;
+  const line = (ok, msg) => { out(`${ok ? 'ok     ' : 'PROBLEM'} ${msg}`); if (!ok) bad += 1; };
+  let version = null;
+  try { version = await docker.version(); } catch { /* reported below */ }
+  line(version !== null, version ? `Docker ${version}` : 'Docker is not running or not installed');
+  line(version !== null && await docker.hasImage(IMAGES.scanner), `scanner image ${IMAGES.scanner}${version !== null && await docker.hasImage(IMAGES.scanner) ? '' : ' (run: lanscan setup)'}`);
+  line(version !== null && await docker.hasImage(IMAGES.proxy), `proxy image ${IMAGES.proxy}${version !== null && await docker.hasImage(IMAGES.proxy) ? '' : ' (pulled on the first scan)'}`);
+  try { const l = resolveLlm({ flags: { provider: v.provider, baseUrl: v['base-url'], model: v.model, keyFile: v['key-file'] }, env }); line(true, `model ${l.model} at ${l.provider}${l.local ? ' (local)' : ', key found'}`); } catch (e) { line(false, e.message); }
+  if (version !== null) { const l = await docker.leftovers(); if (l.containers.length + l.networks.length + l.volumes.length) out(`note    leftovers from an earlier run: ${l.containers.length} containers, ${l.networks.length} networks, ${l.volumes.length} volumes (lanscan clean)`); }
+  return bad === 0 ? 0 : 1;
+}
+
+async function cleanCommand(docker, v, out) {
+  const l = await docker.leftovers();
+  const n = l.containers.length + l.networks.length + l.volumes.length;
+  if (n === 0) { out('Nothing to clean.'); return 0; }
+  out(`${l.containers.length} containers, ${l.networks.length} networks, ${l.volumes.length} volumes made by lanscan:\n  ${[...l.containers, ...l.networks, ...l.volumes].join('\n  ')}`);
+  if (v.yes !== true) { out('Run again with --yes to remove them.'); return 0; }
+  for (const c of l.containers) await docker.remove(c);
+  for (const x of l.volumes) await docker.removeVolume(x);
+  for (const x of l.networks) await docker.removeNetwork(x);
+  out('Removed.');
+  return 0;
+}
+
+export async function interactiveAsk(q) { const rl = createInterface({ input: process.stdin, output: process.stdout }); try { return await rl.question(q); } finally { rl.close(); } }
