@@ -300,3 +300,36 @@ test('scripts/*.sh parse, answer --help, refuse unknown commands, and the VM scr
   const calls = readFileSync(log, 'utf8');
   assert.match(calls, /limactl start --name=lanscan-linux .*--network=vzNAT --mount-none template:docker-rootful/, 'vmnet network, no host folders');
 });
+
+test('the task names the tools the image really has: every command it lists comes from a package in Dockerfile.min', async () => {
+  const { TOOLS_NOTE } = await import('../src/task.js');
+  const dockerfile = readFileSync(new URL('../docker/Dockerfile.min', import.meta.url), 'utf8');
+  const apt = dockerfile.slice(dockerfile.indexOf('# Tools for the weaknesses'), dockerfile.indexOf('# ARTEX itself'));
+  const commandToPackage = { snmpwalk: 'snmp', onesixtyone: 'onesixtyone', smbclient: 'smbclient', nbtscan: 'nbtscan', sslscan: 'sslscan', testssl: 'testssl.sh', upnpc: 'miniupnpc', 'avahi-browse': 'avahi-utils', ldapsearch: 'ldap-utils', 'redis-cli': 'redis-tools', mysql: 'default-mysql-client', mosquitto_sub: 'mosquitto-clients', traceroute: 'traceroute' };
+  for (const [cmd, pkg] of Object.entries(commandToPackage)) {
+    assert.ok(TOOLS_NOTE.includes(cmd), `${cmd} is named in the task`);
+    assert.ok(new RegExp(`\\b${pkg.replace('.', '\\.')}\\b`).test(apt), `${pkg} is installed by Dockerfile.min`);
+  }
+  const p = parseTargets(['192.168.1.0/24']);
+  assert.ok(buildTask({ targets: p.targets, depth: 'quick', minutes: 10 }).goal.endsWith(TOOLS_NOTE), 'the note is part of the goal');
+  assert.ok(!/[\u0000-\u001f`${}]/.test(TOOLS_NOTE), 'fixed plain text');
+});
+
+test('the lan-services skill is well formed, covers every installed network tool, forbids writes, records non-HTTP evidence, and is copied into the image', async () => {
+  const dir = new URL('../docker/skills/lan-services/', import.meta.url);
+  const text = readFileSync(new URL('SKILL.md', dir), 'utf8');
+  const m = /^---\nname: (lan-services)\ndescription: "([^"\n]{40,700})"\n---\n/.exec(text);
+  assert.ok(m, 'frontmatter: name equal to the folder, a description of a sensible length, closed');
+  for (const w of ['SNMP', 'SMB', 'TLS', 'UPnP', 'Redis', 'MQTT', 'LDAP', 'MySQL']) assert.ok(m[2].includes(w), `the description names ${w}, so the agent picks the skill for it`);
+  for (const cmd of ['snmpwalk', 'onesixtyone', 'smbclient', 'nbtscan', 'nmap', 'testssl', 'sslscan', 'upnpc', 'ldapsearch', 'redis-cli', 'mysql', 'psql', 'mosquitto_sub', 'ssh-audit', 'hydra']) assert.ok(text.includes(cmd), `${cmd} has a recipe`);
+  for (const forbidden of ['snmpset', 'mosquitto_pub', 'FLUSHALL', 'CONFIG', 'put', 'upnpc -a']) assert.ok(text.includes(forbidden), `${forbidden} is named as forbidden`);
+  assert.match(text, /Read-only, always/); assert.match(text, /defaults only/i);
+  for (const rule of ['record_fact', 'source=tool_output', 'record_coverage', 'report_finding', 'prove_goal', 'do not invent `traffic_refs`']) assert.ok(text.includes(rule), `the recording rules mention ${rule}`);
+  assert.ok(!/testssl\.sh (--|[0-9])/.test(text), 'the command is testssl, not testssl.sh');
+  assert.ok(!/\b(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}\b/.test(text), 'no private address from anyones network (object ids such as 1.3.6.1 are fine)');
+  assert.ok(!/(sk-[A-Za-z0-9]{16}|Bearer [A-Za-z0-9]{16}|password\s*=\s*\S)/i.test(text), 'no secret');
+  const dockerfile = readFileSync(new URL('../docker/Dockerfile.min', import.meta.url), 'utf8');
+  assert.match(dockerfile, /^COPY skills\/lan-services \/app\/skills\/lan-services$/m);
+  const { TOOLS_NOTE } = await import('../src/task.js');
+  assert.match(TOOLS_NOTE, /invoke the skill named lan-services/, 'the task tells the agent to use it');
+});

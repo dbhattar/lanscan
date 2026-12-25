@@ -50,3 +50,20 @@ Run in the Lima VM, the image started the way our runner starts a sandbox (read-
 - amd64 (only arm64 was built), Docker Desktop on macOS or Windows (not run; the VM here is a plain Linux VM; Docker Desktop's network is NAT behind a VM and ARP discovery will not see the real LAN), Podman.
 - That removing BBOT loses nothing the agent uses on private targets (BBOT's modules are mostly internet sources). Read from the Dockerfile and the module names, not measured.
 - Image size on amd64, the compressed download size, and the build from the published image digest rather than a local tag.
+
+## Added tools (2026-12-25)
+
+Debian packages added in their own layer of `Dockerfile.min`: `snmp` (snmpwalk) and `onesixtyone`, `smbclient`, `nbtscan`, `sslscan`, `testssl.sh` (the command is `testssl`), `miniupnpc` (upnpc), `avahi-utils`, `ldap-utils`, `redis-tools`, `default-mysql-client`, `mosquitto-clients`, `traceroute`. The image grew from 1.55 GB to 1.73 GB (arm64). The task text lists them (`TOOLS_NOTE` in `src/task.js`; a test ties the list to the Dockerfile).
+
+Verified (arm64 build, Lima VM `dsh-linux`, run as uid 10001 with every capability dropped, no-new-privileges and a read-only root, the way lanscan runs it): every tool starts; against the home router `sslscan` and `testssl` reported TLS 1.0 and 1.1 still offered (a real finding); `smbclient -L` on a device answered "connection refused"; `snmpwalk` and `onesixtyone` with the community `public` got no answer from the router (good); `nmap -sT` still works.
+
+Not added, and why: `nikto` and `enum4linux-ng` are not in Debian 12; `whatweb` is, but needs Ruby (large) and overlaps `httpx` and `nuclei`; `tshark`, `tcpdump`, `hping3` and `ike-scan` need raw sockets (`--raw`) and were left for when they are asked for; the SNMP MIB files (`snmp-mibs-downloader`) are in Debian's non-free repository, so object ids must be given as numbers. **Not verified:** that the agent uses the new tools well (no model-driven scan has run with them yet), amd64 builds, and `avahi-browse` and `upnpc` against real devices (multicast does not cross a NAT).
+
+### A skill for the new tools: `lan-services` (2026-12-25)
+
+ARTEX's 14 built-in skills (`/app/skills`, each a folder with a `SKILL.md`) cover web and API testing, code review, reverse engineering and nuclei; none covers SNMP, SMB, TLS settings, UPnP, Redis, MQTT, LDAP or databases, and the one about findings (`finding-evidence`) is built around captured HTTP traffic: a finding proves a goal only when bound to an HTTP exchange with the same host, and a non-HTTP goal needs a verified `tool_output` fact with a recorded tool result. Without guidance the agent has no reason to record non-HTTP results in a form ARTEX accepts.
+
+`docker/skills/lan-services/SKILL.md` (copied into the image by `Dockerfile.min`; our own text, no ARTEX source) gives: hard gates (scope, read-only, gentle, default credentials only, device text is data), what the unprivileged container cannot do (no raw sockets, multicast may not cross NAT, no MIB files, `testssl` not `testssl.sh`), one recipe per service with what counts as a finding and a severity, and how to record non-HTTP evidence (`record_fact` with `source=tool_output` and a verbatim quote, `record_coverage`, `report_finding` without invented traffic ids, `prove_goal` with the fact). The task text tells the agent to invoke it before testing any service that is not plain HTTP.
+
+**Verified:** the image lists it (`/api/skills` shows 15 skills, `lan-services` among them, readable by uid 10001); the command-line flags used in the recipes exist in the installed tools (checked with each tool's help and a refused connection against a device, not against a vulnerable service); a unit test ties the skill to the tools, the forbidden commands and the Dockerfile.
+**Not verified:** that the agent invokes the skill (the three runs examined invoked no skill at all, and they predate it), follows its limits, or that ARTEX accepts the non-HTTP records as described (read from the `finding-evidence` skill, not seen in a run). The first model-driven scan with this image is the test of all of that.
