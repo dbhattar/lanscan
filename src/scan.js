@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stateOf } from './artex.js';
-import { activityOf, sanitiseFindings, sanitiseReport } from './findings.js';
+import { activityOf, modelUsageOf, sanitiseCommands, sanitiseFindings, sanitiseReport } from './findings.js';
 import { DEPTHS, buildTask } from './task.js';
 import { textOf } from './targets.js';
 
@@ -26,24 +26,26 @@ export function planOf({ parsed, depth, minutes, budget, llm, raw = false }) {
 }
 
 export async function runScan(plan, deps) {
-  const { docker, makeArtex, makeBudget, log = () => {}, sleep = wait, now = Date.now, signal, pollMs = 5000, readyMs = 180_000, newId = () => randomBytes(3).toString('hex') } = deps;
+  const { docker, makeArtex, makeBudget, keep = false, progress = null, log = () => {}, sleep = wait, now = Date.now, signal, pollMs = 5000, readyMs = 180_000, newId = () => randomBytes(3).toString('hex') } = deps;
   const id = newId();
   const names = { net: `lanscan-net-${id}`, llm: `lanscan-llm-${id}`, sbx: `lanscan-artex-${id}`, vData: `lanscan-data-${id}`, vWs: `lanscan-ws-${id}` };
   const scanToken = randomBytes(24).toString('hex');
   const password = randomBytes(24).toString('hex');
   const startedAt = now();
-  const run = { id, ...planFields(plan), status: 'failed', reason: null, findings: [], report: null, activity: null, usage: null, startedAt, finishedAt: startedAt };
+  const run = { id, ...planFields(plan), status: 'failed', reason: null, findings: [], report: null, activity: null, commands: null, modelUsage: null, usage: null, startedAt, finishedAt: startedAt };
   const tmp = mkdtempSync(join(tmpdir(), 'lanscan-'));
   let cleaned = false;
   const cleanup = async () => {
     if (cleaned) return; cleaned = true;
     rmSync(tmp, { recursive: true, force: true });
+    if (keep) { await docker.stop(names.sbx); await docker.stop(names.llm); return; } // stopped, not removed: their logs stay readable; `lanscan clean` removes them
     await docker.remove(names.sbx); await docker.remove(names.llm);
     await docker.removeVolume(names.vData); await docker.removeVolume(names.vWs); await docker.removeNetwork(names.net);
   };
   try {
     log('Starting a private network and the model proxy…');
     await docker.createNetwork(names.net);
+    await docker.createVolume(names.vData); await docker.createVolume(names.vWs);
     // `docker cp` keeps the host user's ownership, and the proxy runs as root with every capability dropped (so it cannot read another user's 0600 file):
     // the file is world-readable INSIDE the container and on the host only inside this private (0700) folder, for the few seconds until it is copied.
     const keyFile = join(tmp, 'key'); writeFileSync(keyFile, plan.llm.key, { mode: 0o600 }); chmodSync(keyFile, 0o444);
@@ -86,7 +88,9 @@ export async function runScan(plan, deps) {
       if (st === 'failed') { ending = 'backend_failed'; break; }
       if (b?.exhausted) { ending = 'budget'; break; }
       if (now() > deadline) { ending = 'time_limit'; break; }
-      log(`  … ${b ? `${b.used.toLocaleString('en')} of ${b.budget.toLocaleString('en')} tokens used` : 'working'}`);
+      const sample = b ? { used: b.used, budget: b.budget, elapsedMs: now() - run.startedAt } : { working: true, elapsedMs: now() - run.startedAt };
+      if (progress) progress(sample);
+      else log(`  … ${b ? `${b.used.toLocaleString('en')} of ${b.budget.toLocaleString('en')} tokens used` : 'working'}`);
       await sleep(pollMs);
     }
     if (ending && ending !== 'instance_stopped' && task?.id !== undefined) await artex.pause(task.id);
@@ -97,7 +101,8 @@ export async function runScan(plan, deps) {
         if (task?.id !== undefined) {
           run.findings = sanitiseFindings(await artex.findings(task.id));
           const ex = await artex.extras(task.id);
-          run.report = sanitiseReport(ex.report); run.activity = activityOf(ex.outcome);
+          run.report = sanitiseReport(ex.report); run.commands = sanitiseCommands(ex.commands); run.activity = activityOf(ex.outcome, run.commands?.total ?? null);
+          run.modelUsage = modelUsageOf(task);
         }
       } catch (e) { ending ??= 'collect_failed'; log(`  The results could not be read completely (${e.message}).`); }
     }
@@ -111,7 +116,8 @@ export async function runScan(plan, deps) {
     log(`The scan could not run: ${e.message}`);
   } finally {
     run.finishedAt = now();
-    log('Removing the scanner and the proxy…');
+    if (keep) log(`Keeping the stopped containers for you to read their logs:\n  docker logs ${names.llm}   (the model proxy: one line per refused or failed model call)\n  docker logs ${names.sbx}   (the scanner)\nWhen done: lanscan clean --yes`);
+    else log('Removing the scanner and the proxy…');
     await cleanup();
   }
   return run;

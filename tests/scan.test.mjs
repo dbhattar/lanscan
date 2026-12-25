@@ -28,6 +28,9 @@ test('a scan that finishes returns sanitised findings, the report and the activi
   assert.deepEqual(run.activity, { toolCalls: 9, wallSeconds: 40 });
   assert.match(run.report, /Tried 192\.168\.1\.1/);
   assert.deepEqual(left(docker), [], 'no container, network or volume left');
+  const made = docker.calls.filter(([c]) => c === 'createVolume').map(([, n]) => n);
+  assert.deepEqual(made, ['lanscan-data-abc123', 'lanscan-ws-abc123'], 'volumes are created by the tool (labelled), not implicitly by docker run');
+  assert.ok(docker.calls.findIndex(([c]) => c === 'createVolume') < docker.calls.findIndex(([c, n]) => c === 'create' && n.includes('artex')), 'before the scanner container uses them');
   assert.ok(artex.created.goal.includes('192.168.1.0/24') && artex.created.goal.includes('Never touch these addresses: 192.168.1.1'));
 });
 
@@ -135,4 +138,41 @@ test('a model proxy that does not start (or dies later) fails the run at once wi
   assert.equal(c.run.reason, 'proxy_failed');
   assert.equal(c.run.status, 'failed');
   assert.deepEqual(left(docker), []);
+});
+
+test('--keep stops the scanner and the proxy but removes nothing, tells where to read their logs, and still deletes the key file; without it everything is removed', async () => {
+  const before = new Set(readdirSync(tmpdir()));
+  const k = await go({ artex: fakeArtex({ script: ['failed'] }), extra: { keep: true } });
+  assert.equal(k.run.reason, 'backend_failed');
+  assert.deepEqual(k.docker.calls.filter(([c]) => c === 'stop').map(([, n]) => n).sort(), ['lanscan-artex-abc123', 'lanscan-llm-abc123']);
+  assert.ok(!k.docker.calls.some(([c]) => c.startsWith('remove')), 'nothing removed');
+  assert.deepEqual([...left(k.docker)].sort(), ['lanscan-artex-abc123', 'lanscan-data-abc123', 'lanscan-llm-abc123', 'lanscan-net-abc123', 'lanscan-ws-abc123'], 'containers, network and volumes kept');
+  assert.ok(k.logs.some((l) => /docker logs lanscan-llm-abc123/.test(l) && /lanscan clean --yes/.test(l)));
+  assert.ok(!k.logs.some((l) => /Removing the scanner/.test(l)));
+  assert.deepEqual([...readdirSync(tmpdir())].filter((f) => f.startsWith('lanscan-') && !before.has(f)), [], 'the temporary key folder is gone');
+  const r = await go({ artex: fakeArtex({ script: ['failed'] }) });
+  assert.deepEqual(left(r.docker), []);
+  assert.ok(!r.docker.calls.some(([c]) => c === 'stop'));
+});
+
+test('the run carries the commands the scanner ran and the model tokens ARTEX counted, and a command list that cannot be read is null, not a failure', async () => {
+  const commands = { total: 2, commands: [{ tool: 'Bash', command: '{"command":"nmap -sn 192.168.1.0/24"}', output: 'ok', created_at: '2026-12-25T00:00:02Z' }, { tool: 'Bash', command: '{"command":"id"}', output: '', created_at: '2026-12-25T00:00:01Z' }] };
+  const a = await go({ artex: fakeArtex({ commands }) });
+  assert.equal(a.run.status, 'done');
+  assert.deepEqual(a.run.commands.items.map((c) => c.command), ['id', 'nmap -sn 192.168.1.0/24']);
+  assert.deepEqual(a.run.activity, { toolCalls: 2, wallSeconds: 40 });
+  assert.deepEqual(a.run.modelUsage, { input: 1000, cached: 900, output: 50 });
+  const b = await go({ artex: fakeArtex() });
+  assert.equal(b.run.commands, null); assert.deepEqual(b.run.activity, { toolCalls: 9, wallSeconds: 40 });
+});
+
+test('with a progress function the loop reports samples to it and prints no line per poll; without one it still logs a line per poll', async () => {
+  const samples = [];
+  const a = await go({ artex: fakeArtex({ script: ['running', 'running', 'running', 'finished'] }), reads: [{ used: 10, budget: 100, exhausted: false }, { used: 50, budget: 100, exhausted: false }], extra: { progress: (x) => samples.push(x) } });
+  assert.equal(a.run.status, 'done');
+  assert.ok(samples.length >= 2 && samples.every((x) => x.budget === 100 && x.elapsedMs >= 0), JSON.stringify(samples));
+  assert.deepEqual(samples.map((x) => x.used).slice(0, 2), [10, 50]);
+  assert.ok(!a.logs.some((l) => /tokens used/.test(l)), 'no per-poll lines');
+  const b = await go({ artex: fakeArtex({ script: ['running', 'running', 'finished'] }) });
+  assert.ok(b.logs.some((l) => /… 10 of 1,050,000 tokens used/.test(l)));
 });

@@ -18,6 +18,9 @@ PGDATA=$STATE/pg
 PGPORT=${ARTEX_PG_PORT:-5432}
 WAIT_SECONDS=${ARTEX_PG_WAIT_SECONDS:-60}
 
+# With NET_RAW and NET_ADMIN (lanscan scan --raw) the scanner's agents get the capability-bearing nmap, arp-scan, arping, fping and ping (see Dockerfile.min).
+if [ "${NMAP_PRIVILEGED:-}" = 1 ] && [ -d /opt/rawcap/bin ]; then PATH=/opt/rawcap/bin:$PATH; export PATH; fi
+
 umask 077
 mkdir -p "$STATE" "$STATE/keys"
 

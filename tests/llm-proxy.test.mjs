@@ -16,6 +16,7 @@ async function world({ budget = 1000, model = '' } = {}) {
       seen.push({ url: req.url, auth: req.headers.authorization, body: b });
       if (req.url.endsWith('/stream')) { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write('data: {"choices":[]}\n\n'); res.write('data: {"usage":{"prompt_tokens":40,"completion_tokens":10}}\n\n'); return res.end('data: [DONE]\n\n'); }
       if (req.url.endsWith('/nousage')) return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, pad: 'x'.repeat(396) }));
+      if (req.url.endsWith('/cached')) return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ usage: { prompt_tokens: 20000, completion_tokens: 500, total_tokens: 20500, prompt_tokens_details: { cached_tokens: 19000 } } }));
       if (req.url.endsWith('/denied')) return res.writeHead(403, { 'content-type': 'application/json' }).end('{"error":"no"}');
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ id: 'r', usage: { prompt_tokens: 300, completion_tokens: 100, total_tokens: 400 } }));
     });
@@ -109,4 +110,35 @@ test('usage readers take whole numbers only and the largest of total and the sum
   assert.equal(usageOf(null), null);
   assert.equal(usageOfStream('data: {"usage":{"total_tokens":7}}\n\ndata: [DONE]\n'), 7);
   assert.equal(usageOfStream('data: not json\n'), null);
+});
+
+test('the proxy logs the status code of a failed model call and nothing else: no key, token, request or reply', async () => {
+  const lines = [];
+  const up = http.createServer((req, res) => { req.resume(); res.writeHead(403, { 'content-type': 'application/json' }).end(`{"error":"bad key ${KEY}"}`); });
+  await new Promise((r) => up.listen(0, '127.0.0.1', r));
+  const { server } = createProxy({ upstream: `http://127.0.0.1:${up.address().port}/v1`, key: KEY, token: TOKEN, budget: 10, model: 'm', log: (l) => lines.push(l) });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const post = (body) => new Promise((resolve) => http.request({ host: '127.0.0.1', port: server.address().port, path: '/v1/chat/completions', method: 'POST', headers: { connection: 'close', authorization: `Bearer ${TOKEN}` } }, (res) => { res.resume(); res.on('end', resolve); }).end(body));
+  await post('{"model":"m","messages":[{"content":"SECRET-PROMPT"}]}');
+  await post('{"model":"other"}');
+  server.closeAllConnections(); server.close(); up.closeAllConnections(); up.close();
+  assert.deepEqual(lines, ['[llm-proxy] upstream answered 403', '[llm-proxy] refused a call naming another model than the one chosen for this scan']);
+  assert.ok(!lines.join('\n').match(new RegExp(`${KEY}|${TOKEN}|SECRET-PROMPT`)));
+});
+
+test('input tokens served from the provider cache count one tenth, in a response and in a stream; hostile or impossible figures never count more than the full amount', async () => {
+  const u = (o) => usageOf({ usage: o });
+  assert.equal(u({ prompt_tokens: 1000, completion_tokens: 100, prompt_tokens_details: { cached_tokens: 900 } }), 100 + 90 + 100);
+  assert.equal(u({ prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100, prompt_tokens_details: { cached_tokens: 900 } }), 290);
+  assert.equal(u({ prompt_tokens: 1000, completion_tokens: 100, prompt_tokens_details: { cached_tokens: 0 } }), 1100, 'nothing cached, nothing discounted');
+  assert.equal(u({ prompt_tokens: 1000, completion_tokens: 100, prompt_tokens_details: { cached_tokens: 5000 } }), 100 + 100, 'more cached than prompt: only the prompt is discounted');
+  for (const bad of [-5, '900', 1.5, null, {}, [], NaN]) assert.equal(u({ prompt_tokens: 1000, completion_tokens: 100, prompt_tokens_details: { cached_tokens: bad } }), 1100, `cached_tokens ${JSON.stringify(bad)}`);
+  assert.equal(u({ prompt_tokens: 1000, completion_tokens: 100, prompt_tokens_details: 'x' }), 1100);
+  assert.equal(u({ prompt_tokens: 10, prompt_tokens_details: { cached_tokens: 10 } }), 1);
+  assert.equal(usageOfStream('data: {"usage":{"prompt_tokens":1000,"completion_tokens":100,"prompt_tokens_details":{"cached_tokens":900}}}\n\ndata: [DONE]\n'), 290);
+  const w = await world({ budget: 100_000 });
+  try {
+    await w.call('/v1/cached');
+    assert.equal(w.state.used, 1000 + 1900 + 500, '1,000 fresh + 19,000 cached at a tenth + 500 out, not 20,500');
+  } finally { w.close(); }
 });

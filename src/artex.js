@@ -12,6 +12,7 @@ export function stateOf(task) {
   return 'running';
 }
 
+const MAX_PAGES = 25;
 export class ArtexClient {
   constructor({ port, host = '127.0.0.1', request }) { this.port = port; this.host = host; this.token = null; this.request = request ?? this.#http.bind(this); }
 
@@ -63,13 +64,30 @@ export class ArtexClient {
     if (r.status !== 200 || r.json === null) throw new Error(`ARTEX findings returned ${r.status}`);
     return r.json;
   }
-  /** Best effort: the report text and the outcome, each null when they cannot be read. */
+  /** Best effort: the report text, the outcome and the commands the agents ran (with their output), each null when they cannot be read. */
   async extras(taskId) {
     const id = encodeURIComponent(String(taskId));
     let report = null; let outcome = null;
     try { const r = await this.#get(`/api/report?task_id=${id}`); if (r.status === 200) report = r.text; } catch { /* kept null */ }
     try { const r = await this.#get(`/api/tasks/${id}/outcome`); if (r.status === 200) outcome = r.json; } catch { /* kept null */ }
-    return { report, outcome };
+    let commands = null;
+    try { commands = await this.#commands(id); } catch { /* kept null */ }
+    return { report, outcome, commands };
+  }
+  /**
+   * Every command of the task as { commands, total }, newest first, or null. ARTEX answers 50 at a time and ignores `limit` and `offset`: only `page` works
+   * (seen in a live run: 198 commands, `limit=500` still returned 50). At most MAX_PAGES pages, so a runaway task cannot make this loop for long.
+   */
+  async #commands(id) {
+    const all = []; let total = null;
+    for (let page = 1; page <= MAX_PAGES; page += 1) {
+      const r = await this.#get(`/api/commands?task_id=${id}&page=${page}`);
+      if (r.status !== 200 || !Array.isArray(r.json?.commands)) { if (page === 1) return null; break; }
+      all.push(...r.json.commands);
+      total = Number.isInteger(r.json.total) ? r.json.total : all.length;
+      if (r.json.commands.length === 0 || all.length >= total) break;
+    }
+    return { commands: all, total };
   }
   async pause(taskId) { await this.request('POST', `/api/tasks/${encodeURIComponent(String(taskId))}/control`, { action: 'pause' }, this.token).catch(() => {}); }
 }
