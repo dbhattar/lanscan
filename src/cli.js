@@ -1,12 +1,15 @@
 // The command line: scan, setup, doctor, clean. `main` takes its input and output as arguments so tests can drive it without a terminal or a Docker.
+import { spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { networkInterfaces } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { addAdvice } from './advisor.js';
+import { makeBudgetReader } from './budget.js';
+import { createUi } from './ui/server.js';
 import { ArtexClient } from './artex.js';
-import { ConfigError, resolveLlm } from './config.js';
+import { CONFIRM, ConfigError, resolveLlm } from './config.js';
 import { randomBytes } from 'node:crypto';
 import { Docker } from './docker.js';
 import { localNetworks, offNetwork } from './lan.js';
@@ -19,7 +22,7 @@ import { TargetError, parseTargets } from './targets.js';
 export const VERSION = '0.0.1';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SCANNER_BASE = 'ghcr.io/baarai/artex:0.7.2@sha256:0ce5e399e215a98cc071cca93f26eeb44fbcf2636aad65e6566e7b35770e3dae';
-export const CONFIRM = 'I own this network or may test it';
+export { CONFIRM, makeBudgetReader };
 
 const HELP = `lanscan ${VERSION}: scan your own home or office network for weaknesses, with an AI scanner (ARTEX) in a local container and your own model key.
 
@@ -28,6 +31,8 @@ Usage:
   lanscan setup                       build the scanner image once (downloads about 9 GB of base layers, then keeps 1.5 GB)
   lanscan doctor [--target ADDR]      check that Docker, the image and the model settings are in place; with --target (one private address, such as your
                                       router) also check that the scanner container can reach it
+  lanscan ui [--port N] [--out DIR] [--open]
+                                      open the web interface on this computer (127.0.0.1 only): settings, start a scan, watch it, read and manage reports
   lanscan clean [--yes]               remove containers, networks and volumes a stopped run left behind
 
 scan options:
@@ -44,13 +49,13 @@ scan options:
 
 Only private address ranges (10/8, 172.16/12, 192.168/16, fc00::/7) are accepted. Scan only networks you own or have written permission to test.`;
 
-export async function main(argv, { advise = addAdvice, out = (s) => process.stdout.write(`${s}\n`), err = (s) => process.stderr.write(`${s}\n`), ask, signal, docker = new Docker(), env = process.env, runner = runScan, cwd = process.cwd(), interfaces = networkInterfaces, tty = process.stdout.isTTY === true, columns = process.stdout.columns, write = (s) => process.stdout.write(s) } = {}) {
+export async function main(argv, { ui = createUi, advise = addAdvice, out = (s) => process.stdout.write(`${s}\n`), err = (s) => process.stderr.write(`${s}\n`), ask, signal, docker = new Docker(), env = process.env, runner = runScan, cwd = process.cwd(), interfaces = networkInterfaces, tty = process.stdout.isTTY === true, columns = process.stdout.columns, write = (s) => process.stdout.write(s) } = {}) {
   let parsed;
   try {
     parsed = parseArgs({
       args: argv, allowPositionals: true, strict: true,
       options: {
-        help: { type: 'boolean', short: 'h' }, version: { type: 'boolean' }, yes: { type: 'boolean' }, raw: { type: 'boolean' }, keep: { type: 'boolean' }, 'no-advice': { type: 'boolean' }, target: { type: 'string' }, 'i-am-authorised': { type: 'boolean' },
+        help: { type: 'boolean', short: 'h' }, version: { type: 'boolean' }, yes: { type: 'boolean' }, raw: { type: 'boolean' }, keep: { type: 'boolean' }, port: { type: 'string' }, open: { type: 'boolean' }, 'no-advice': { type: 'boolean' }, target: { type: 'string' }, 'i-am-authorised': { type: 'boolean' },
         exclude: { type: 'string', multiple: true }, depth: { type: 'string' }, minutes: { type: 'string' }, budget: { type: 'string' }, provider: { type: 'string' },
         'base-url': { type: 'string' }, model: { type: 'string' }, 'key-file': { type: 'string' }, out: { type: 'string' },
       },
@@ -63,6 +68,7 @@ export async function main(argv, { advise = addAdvice, out = (s) => process.stdo
     if (cmd === 'scan') return await scanCommand(rest, v, { advise, out, err, ask, signal, docker, env, runner, cwd, interfaces, tty, columns, write });
     if (cmd === 'setup') return await setupCommand(docker, out);
     if (cmd === 'doctor') return await doctorCommand(docker, v, env, out, interfaces);
+    if (cmd === 'ui') return await uiCommand(v, { docker, env, cwd, interfaces, out, err, signal, ui });
     if (cmd === 'clean') return await cleanCommand(docker, v, out);
     err(`Unknown command "${String(cmd).slice(0, 20)}".\n\n${HELP}`); return 2;
   } catch (e) {
@@ -107,14 +113,6 @@ async function scanCommand(targets, v, { advise, out, err, ask, signal, docker, 
   out(`\n${run.status === 'done' ? 'Finished' : run.status === 'stopped' ? `Stopped (${run.reason})` : `Failed (${run.reason})`}: ${run.findings.length} finding${run.findings.length === 1 ? '' : 's'}${run.usage ? `, ${run.usage.used.toLocaleString('en')} model tokens used` : ''}.`);
   out(`Results: ${dir}${run.report ? '' : '  (the scanner wrote no report)'}`);
   return run.status === 'done' ? 0 : run.status === 'stopped' ? 0 : 1;
-}
-
-export function makeBudgetReader(port, token) {
-  return { async read() {
-    const r = await fetch(`http://127.0.0.1:${port}/_budget`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) });
-    if (!r.ok) throw new Error(`budget ${r.status}`);
-    return r.json();
-  } };
 }
 
 async function setupCommand(docker, out) {
@@ -174,3 +172,22 @@ async function cleanCommand(docker, v, out) {
 }
 
 export async function interactiveAsk(q) { const rl = createInterface({ input: process.stdin, output: process.stdout }); try { return await rl.question(q); } finally { rl.close(); } }
+
+async function uiCommand(v, { docker, env, cwd, interfaces, out, err, signal, ui }) {
+  const want = v.port === undefined ? 8788 : (/^\d{1,5}$/.test(v.port) ? Number(v.port) : -1);
+  if (want < 0 || want > 65535) throw new ConfigError('--port must be a number from 0 to 65535.');
+  const app = ui({ docker, reportsDir: resolve(cwd, v.out ?? 'lanscan-reports'), env, interfaces, version: VERSION });
+  let port;
+  try { port = await app.listen(want); } catch (e) { err(e.code === 'EADDRINUSE' ? `Port ${want} is already in use. Try --port 0 for a free one.` : `The interface could not start: ${e.code ?? e.message}`); return 1; }
+  const url = app.url();
+  out(`lanscan interface: ${url}\nIt listens on 127.0.0.1 port ${port} only. The address holds a one-time access token: do not share it. Press Ctrl+C to stop.`);
+  if (v.open === true) openBrowser(url);
+  await new Promise((r) => { if (signal) signal.addEventListener('abort', r, { once: true }); process.once('SIGINT', r); process.once('SIGTERM', r); });
+  await app.close();
+  return 0;
+}
+
+function openBrowser(url) {
+  const [cmd, args] = process.platform === 'darwin' ? ['open', [url]] : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : ['xdg-open', [url]];
+  try { spawn(cmd, args, { stdio: 'ignore', detached: true }).on('error', () => {}).unref(); } catch { /* the address is printed anyway */ }
+}

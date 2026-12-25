@@ -6,6 +6,7 @@ import { isIP } from 'node:net';
 
 export const PROVIDERS = Object.freeze({ openai: 'https://api.openai.com/v1', openrouter: 'https://openrouter.ai/api/v1' });
 export class ConfigError extends Error {}
+export const CONFIRM = 'I own this network or may test it';
 
 const LOCAL_NAMES = new Set(['localhost', 'host.docker.internal']);
 const isPrivateIp = (h) => isIP(h) === 4 && (/^10\./.test(h) || /^192\.168\./.test(h) || /^127\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h));

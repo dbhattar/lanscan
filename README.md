@@ -27,6 +27,8 @@ Each run's folder holds `report.md` (findings, each with mitigation steps, a not
 
 After the scan, one more model call (your key, your provider, no tools, counted apart from the scan budget) writes mitigation steps specific to each finding. Skip it with `--no-advice`; if it fails, the report falls back to general guidance.
 
+**Web interface.** `lanscan ui` opens a local page (127.0.0.1 only) where you set the model and key, start a scan, watch an animated map of the devices it finds, read each finding with its fix, see every command the scanner ran, and view, export or delete saved reports. See [docs/ui.md](docs/ui.md) for what it protects and what is not verified. `node scripts/ui-demo.mjs` shows it without Docker or a key.
+
 Before a scan, `lanscan doctor --target ADDRESS` (one private address, for example your router) checks that this computer is on that address's network and that the scanner container can open a TCP connection to it. `scan` also prints a note when a target is on none of this computer's networks, which is the usual sign of a typo (a home network is often 192.168.0.x, 192.168.1.x or 192.168.254.x).
 
 ## Develop
