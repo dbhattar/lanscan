@@ -134,7 +134,7 @@ async function doctorCommand(docker, v, env, out, interfaces) {
 
 const PROBE_PORTS = [80, 443, 53, 22, 445, 8080];
 
-/** Is `target` on a network this computer is on, and does a throwaway container reach it (TCP to a few common ports: Docker Desktop answers ping for anything)? */
+/** Is `target` on a network this computer is on, and does a throwaway container reach it (TCP to a few common ports: a VM on a user-space network answers ping for anything)? */
 async function reachCheck(docker, target, dockerUp, line, out, interfaces) {
   let t;
   try {
@@ -149,7 +149,7 @@ async function reachCheck(docker, target, dockerUp, line, out, interfaces) {
   if (r.reached === true) line(true, `the scanner container reaches ${t.text} (${r.via})`);
   else if (r.reached === false) line(false, `the scanner container got no answer from ${t.text} on ports ${PROBE_PORTS.join(', ')} (none opened: the address may be unused, the device may filter or close these ports, or Docker's network may not reach it)`);
   else line(false, `the reach test could not run: ${r.detail}`);
-  out('note    the test is a TCP connection to a few common ports. macOS and Windows put Docker behind a VM and NAT: ARP discovery cannot see the LAN there.');
+  out('note    the test is a TCP connection to a few common ports. on macOS and Windows Docker runs in a VM behind NAT: ARP discovery sees only the subnet of the VM, and some VM networks answer for hosts that do not exist (scripts/lima-vm.sh makes one that does not).');
 }
 
 async function cleanCommand(docker, v, out) {

@@ -34,3 +34,15 @@ npm test        # node --test; no dependencies, no Docker needed (fakes)
 ```
 
 Working rules are in [AGENTS.md](AGENTS.md). Research: [docs/research-minimal-image.md](docs/research-minimal-image.md).
+
+## Running in a separate Linux VM (macOS)
+
+On macOS, Docker runs in a VM. Docker Desktop and Lima's default network reach your LAN through a user-space proxy that answers ping for addresses that do not exist and "connection refused" for hosts that are not there, which confuses a scanner. `scripts/lima-vm.sh create` makes a Lima VM with a macOS vmnet network, where those probes behave as on a real network and no host folder is visible; then:
+
+```sh
+scripts/lima-vm.sh load-image CURRENT_CONTEXT   # or: DOCKER_CONTEXT=lima-lanscan-linux node bin/lanscan.js setup
+export DOCKER_CONTEXT=lima-lanscan-linux
+node bin/lanscan.js doctor --provider openrouter --model MODEL --target YOUR_ROUTER_ADDRESS
+```
+
+The VM is NAT-ed, not bridged: ARP discovery still sees only the VM's own subnet. Details and measurements: [docs/design.md](docs/design.md).

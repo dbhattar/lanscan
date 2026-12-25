@@ -57,33 +57,33 @@ flowchart LR
 ## Not verified
 
 - **A scan that actually finds something.** The only model key available during development was rejected by its provider (HTTP 403), so no model-driven scan has run with this tool. Whether the minimal image misses a tool the agent expects, how long a scan takes, what it costs in tokens, and how good its findings are on devices (rather than web applications) are all unknown.
-- macOS and Windows with Docker Desktop (the network there is NAT behind a VM: ARP discovery cannot see the real LAN, and containers may not reach every LAN address); amd64; Podman.
+- macOS and Windows with Docker Desktop (not run; the network there is NAT behind a VM: ARP discovery cannot see the real LAN, and containers may not reach every LAN address); amd64; Podman.
 - A local model.
 - Whether ARTEX's `coverage_profile: recon_surface` and goal wording suit network targets (it was designed and used for web hosts).
 
 
 ## Reach from the container, checked live (2026-12-24)
 
-Environment: macOS (Darwin 25.3, arm64), Docker Desktop 29.10.0, the `lanscan-artex:local` image, a home network of 192.168.254.0/24 with the router at 192.168.254.254.
+Environment: macOS (Darwin 25.3, arm64), Docker 29.10.0 in the Lima VM `dsh-linux` on Lima's default user-space network (this section first said Docker Desktop; that was wrong, see the correction at the end), the `lanscan-artex:local` image, a home network of 192.168.254.0/24 with the router at 192.168.254.254.
 
 - **Verified.** A container on the default bridge opens TCP connections to real LAN devices (the router on 53, 80 and 443), the same as the Mac does. So the scanner can probe the LAN at the TCP level from Docker Desktop.
-- **Verified: ping proves nothing on Docker Desktop.** A container got ping replies (ttl 63) from `192.168.1.1`, `192.168.1.250` and `10.255.255.1`, none of which exists on that network (the Mac itself said "Network is unreachable" and 100% loss). An early version of `doctor --target` used ping and said "reached" for all of them. It now uses TCP.
+- **Verified: ping proves nothing on that network.** A container got ping replies (ttl 63) from `192.168.1.1`, `192.168.1.250` and `10.255.255.1`, none of which exists on that network (the Mac itself said "Network is unreachable" and 100% loss). An early version of `doctor --target` used ping and said "reached" for all of them. It now uses TCP.
 - **Verified: "connection refused" proves nothing either.** For an unused LAN address (`192.168.254.99`; the Mac says "No route to host") the container's `nc` reported a refusal. Only a connection that opens counts as proof, and `doctor --target` tries ports 80, 443, 53, 22, 445 and 8080.
-- **What it means for a scan.** A scanner that relies on ping to find live hosts will see every address as alive on Docker Desktop, and a refusal looks like a device. This is **read, not run**: whether ARTEX's discovery step is fooled by it is unknown and worth a test against a real subnet.
+- **What it means for a scan.** A scanner that relies on ping to find live hosts will see every address as alive on that network, and a refusal looks like a device. This is **read, not run**: whether ARTEX's discovery step is fooled by it is unknown and worth a test against a real subnet.
 - **The first reported failure was a wrong network.** The target was 192.168.1.0/24 on a 192.168.254.0/24 network, so nothing there could answer. `lanscan doctor --target` and `lanscan scan` now say when a target is on none of this computer's networks. This reads the computer's interface list; it is only a note (a scan across a router or VPN to another private network is legitimate).
-- **Not verified:** Linux hosts, Windows, a target behind a router (a different subnet), `--raw` on Docker Desktop (it reaches only the VM's network).
+- **Not verified:** Linux hosts, Windows, a target behind a router (a different subnet), `--raw` there (it reaches only the VM's network).
 - **The model call failed for a separate reason:** the OpenRouter workspace's monthly budget ($2.00) was spent, so the provider answered 403 to the first call (read from the scanner's log, kept with `--keep`). The 403 recorded in the live plumbing run above may have been the same cause; that was not checked.
 
 
 ## A scan that "did nothing": what it actually did (run ba742f, 2026-12-24, checked from the kept containers and volumes)
 
-Environment: macOS, Docker Desktop 29.10.0, scanner image `lanscan-artex:local` (ARTEX 0.7.2, arm64), model `deepseek/deepseek-v4.1-flash-1214` through OpenRouter, `--depth standard --budget 1000000`, target 192.168.254.0/24 with the router excluded. The result files said "0 findings", "7 commands" and gave no details, which looked like a scan that did nothing. Reading ARTEX's database (a copy of the kept volume) and its API showed:
+Environment: macOS, Docker 29.10.0 in the Lima VM `dsh-linux` (default user-space network), scanner image `lanscan-artex:local` (ARTEX 0.7.2, arm64), model `deepseek/deepseek-v4.1-flash-1214` through OpenRouter, `--depth standard --budget 1000000`, target 192.168.254.0/24 with the router excluded. The result files said "0 findings", "7 commands" and gave no details, which looked like a scan that did nothing. Reading ARTEX's database (a copy of the kept volume) and its API showed:
 
 - **It did work, and ended after 3 minutes 16 seconds on the token budget** (`stopped (budget)`, 1,025,881 of 1,000,000). The planner and one worker made 34 model calls and ran **49 tool calls**. It found that 192.168.254.132 had ports 80, 443, 5000 and 5432 open, and was probing them when it was stopped, before it recorded any finding.
 - **"7 commands" was wrong.** ARTEX's outcome endpoint counted 7; its command list (`/api/commands?task_id=N`) held 49. The report now uses the list. Reports now also say, in plain words, when a scan did not finish and that "no findings" then proves nothing.
 - **The budget runs out quickly because it counts re-sent context.** Of the 999,574 input tokens, 919,552 were served from the provider's cache: every model call re-sends ARTEX's whole conversation (about 19,000 tokens at the start, 50,000 at the end). The proxy counts the provider's `prompt_tokens`, cached or not, so the 1.05M "quick" budget buys about 35 model calls. Fresh (uncached) input plus output was about 106,000 tokens. **Changed (2026-12-24):** the proxy now counts input the provider served from its cache at one tenth (`prompt_tokens_details.cached_tokens`, reported by OpenAI and OpenRouter; `CACHED_DIVISOR` in `llm-proxy.mjs`), which is about what cached input costs. By the figures of this run it would have counted about 200,000 tokens instead of 1,025,881, so the same budget buys roughly five times as many calls. A provider that reports no cache figures is counted in full, so the budget is a cap on work, not on money. `run.json` records `modelUsage` (input, cached, output) so the effect is visible.
 - **`nmap` could not run in the default (non-`--raw`) container.** The image gives nmap, arp-scan, arping, fping and ping file capabilities (`getcap` shows `cap_net_admin,cap_net_raw=eip`), and the scanner container drops every capability and sets no-new-privileges, so the kernel refuses to execute them ("Operation not permitted"; the same happens to `ping`, reproduced). The agent noticed and fell back to Python sockets and `curl`. **Fixed (2026-12-24):** the normal copies of nmap, arp-scan, arping, fping and ping carry no capabilities now; capability-bearing copies sit in `/opt/rawcap/bin`, first on `PATH` only with `--raw`. Verified on the rebuilt image: in the default mode `nmap -sT` found the router's ports 53, 80 and 443 and `ping` worked. Details and what is still unverified: [research-minimal-image.md](research-minimal-image.md).
-- **On Docker Desktop a sweep of absent hosts looks like a sweep of closed ports.** The agent's first sweep got an instant "connection refused" from every address (the same Docker behaviour as in the reach section above), and it spent about ten calls working out what that meant.
+- **On that network a sweep of absent hosts looks like a sweep of closed ports.** The agent's first sweep got an instant "connection refused" from every address (the same Docker behaviour as in the reach section above), and it spent about ten calls working out what that meant.
 - **The agent ignored "scan at a modest rate".** It wrote a paced scanner (350 connections per second), stopped it, and then ran an unpaced version: 82,478 connections (253 hosts, 326 ports) in 9.8 seconds, about 8,400 per second, against a home network. The task text asks for a gentle scan, and nothing enforces it. **Not fixed**; rate limiting would have to happen at the network level.
 - **Not verified:** whether the agent would have recorded findings with a larger budget (it was about to look at PostgreSQL on 5432 and the AirTunes service on 5000), and how many tokens a complete scan of a /24 needs.
 
@@ -91,8 +91,28 @@ What the result folder holds now: `report.md` (a numbered, one-line-per-command 
 
 ## Volumes had no label, so `lanscan clean` could not see them (found 2026-12-24)
 
-Environment: Docker Desktop 29.10.0 on macOS. A run used `docker run -v lanscan-data-ID:/path`, which creates a missing named volume **without** the `lanscan=1` label that containers and networks carry, and `clean` and `doctor` list leftovers by that label. After a few `--keep` runs, `docker volume ls` showed 12 `lanscan-*` volumes (about 55 MB each) and `lanscan clean` listed none of them.
+Environment: Docker 29.10.0 in the Lima VM `dsh-linux` on macOS. A run used `docker run -v lanscan-data-ID:/path`, which creates a missing named volume **without** the `lanscan=1` label that containers and networks carry, and `clean` and `doctor` list leftovers by that label. After a few `--keep` runs, `docker volume ls` showed 12 `lanscan-*` volumes (about 55 MB each) and `lanscan clean` listed none of them.
 
 - **Fixed:** a run now creates both volumes itself with the label (`Docker.createVolume`) before the scanner container uses them. Verified live: a volume made that way shows `map[lanscan:1]` and is found by `leftovers()`.
 - **Older volumes:** `leftovers()` also finds unlabelled volumes whose names match exactly what a run gives them (`lanscan-data-` or `lanscan-ws-` plus six hex digits). A near miss such as `lanscan-data-22222` or `my-lanscan-data-222222` is not matched. `clean` still lists what it found and only removes with `--yes`. Verified live: `lanscan clean` now lists the 12 old volumes; nothing was removed.
 - **Not verified:** a volume someone else made with exactly such a name would be listed too (and removed with `--yes`); the names are unlikely to clash but are not reserved.
+
+## Correction: it was a Lima VM, not Docker Desktop; and a VM whose network tells the truth (2026-12-24)
+
+Docker Desktop was not running. The active Docker context was `lima-dsh-linux`, so every scan and test above ran in the existing Lima VM `dsh-linux` (Ubuntu 26.04, Docker 29.10.0, runc and runsc), whose default network is a user-space proxy (guest 192.168.5.15, gateway 192.168.5.2). The earlier text said "Docker Desktop" because that was assumed, not checked; it is corrected above. What was measured is true of that network, and says nothing about Docker Desktop.
+
+A second VM, `lanscan-linux` (`scripts/lima-vm.sh create`: Lima 2.2.1, vz, 4 CPUs, 4 GiB, no mounts, Docker 29.10.2, runc), also gets a macOS vmnet address (`--network=vzNAT`, 192.168.64.2) whose default route is preferred (metric 100 against 200), so LAN traffic is routed by macOS. Measured from inside each VM against the same LAN (192.168.254.0/24, router .254, an unused .99, and addresses that are not on it):
+
+| Probe | `dsh-linux` (user-space network) | `lanscan-linux` (vmnet) |
+| --- | --- | --- |
+| ping an unused LAN address (.99) | answered | 100% loss |
+| ping an address not on the LAN (10.255.255.1) | answered | 100% loss |
+| TCP to port 80 of the unused .99 | refused instantly | timed out |
+| TCP to a closed port (1) on the router | refused | refused |
+| TCP to open ports on the router and on .132 | open | open |
+| `lanscan doctor --target` router, .132 / unused .99 | (as in the sections above) | reached (port 80 open) / no answer |
+
+So the vmnet VM behaves like a real network for ping and TCP, which is what a scan needs; the other VM answers for hosts that do not exist.
+
+- **Not bridged.** `vzNAT` is macOS's NAT, not a bridge: the VM has no address on the LAN itself, the LAN sees the Mac's address, and ARP discovery sees only 192.168.64.0/24. A bridge needs `socket_vmnet` (installed with `sudo`; not done) or a separate machine on the LAN.
+- **Not verified:** a full model-driven scan in `lanscan-linux` (no model key was used for this), `--raw` there, multicast discovery (mDNS, UPnP), and whether the scanner's own host discovery behaves better on the truthful network.
