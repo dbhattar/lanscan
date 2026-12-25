@@ -35,6 +35,10 @@ npm test        # node --test; no dependencies, no Docker needed (fakes)
 
 Working rules are in [AGENTS.md](AGENTS.md). Research: [docs/research-minimal-image.md](docs/research-minimal-image.md).
 
+## Tools in the scanner image
+
+Besides ARTEX's own (nmap, nuclei, httpx, ffuf, katana, sqlmap, hydra, ssh-audit, impacket, scapy), the image has `snmpwalk` and `onesixtyone`, `smbclient`, `nbtscan`, `sslscan`, `testssl`, `upnpc`, `avahi-browse`, `ldapsearch`, `redis-cli`, `mysql`, `mosquitto_sub` and `traceroute`, and the task tells the agent so. A skill, `lan-services` ([docker/skills/lan-services/SKILL.md](docker/skills/lan-services/SKILL.md)), gives the agent read-only recipes for them and the rules for recording evidence that is not HTTP. After changing `docker/Dockerfile.min`, run `lanscan setup` again (a few seconds when only the last layers changed). Details: [docs/research-minimal-image.md](docs/research-minimal-image.md).
+
 ## Running in a separate Linux VM (macOS)
 
 On macOS, Docker runs in a VM. Docker Desktop and Lima's default network reach your LAN through a user-space proxy that answers ping for addresses that do not exist and "connection refused" for hosts that are not there, which confuses a scanner. `scripts/lima-vm.sh create` makes a Lima VM with a macOS vmnet network, where those probes behave as on a real network and no host folder is visible; then:

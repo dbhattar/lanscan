@@ -14,9 +14,17 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
       postgresql-15 postgresql-client-15 libcap2-bin \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 10001 artex-exec && useradd -u 10001 -g 10001 -d /tmp -s /usr/sbin/nologin artex-exec
+# Tools for the weaknesses a home or office network usually has: SNMP with the default community, open SMB shares, weak TLS, UPnP, and the unauthenticated
+# databases and message brokers small devices run. Debian packages only (nikto, whatweb and enum4linux-ng are not in this release, or are heavy);
+# nuclei and httpx from the ARTEX image already cover web checks.
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+      snmp onesixtyone smbclient nbtscan sslscan testssl.sh miniupnpc avahi-utils ldap-utils redis-tools default-mysql-client mosquitto-clients traceroute \
+    && rm -rf /var/lib/apt/lists/*
 # ARTEX itself (the helper programs of its multi-container mode, such as the egress proxy and the worker wrapper, ship in other images).
 COPY --from=full /app/artex /app/start.sh /app/
 COPY --from=full /app/skills /app/skills
+# Our own skill for the services the web skills do not cover (docker/skills/lan-services/SKILL.md); ARTEX lists every folder in /app/skills.
+COPY skills/lan-services /app/skills/lan-services
 # Web tools the agent uses against devices that serve HTTP (router and camera pages, NAS consoles) and the baked template and word lists.
 COPY --from=full /usr/local/bin/nuclei /usr/local/bin/httpx /usr/local/bin/ffuf /usr/local/bin/katana /usr/local/bin/
 COPY --from=full /opt/nuclei-templates /opt/nuclei-templates

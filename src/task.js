@@ -5,6 +5,8 @@ export const DEPTHS = Object.freeze({
   standard: Object.freeze({ label: 'Standard', minutes: 30, tokens: 3_000_000, focus: 'find the live devices, list their open services, and test each for default or weak credentials, exposed admin and file-sharing services, outdated software with known vulnerabilities, and insecure web interfaces' }),
   deep: Object.freeze({ label: 'Deep', minutes: 60, tokens: 6_000_000, focus: 'a thorough review: find the live devices and every open service, and test each for default or weak credentials, exposed admin and file-sharing services, outdated software with known vulnerabilities, insecure web interfaces, weak encryption settings and network-level exposure' }),
 });
+/** What is installed in the scanner image (docker/Dockerfile.min), so the agent does not have to find out by trying. Fixed text; a test keeps it in step with the Dockerfile. */
+export const TOOLS_NOTE = 'Tools installed besides nmap, nuclei, httpx, ffuf, katana, sqlmap, hydra and ssh-audit: snmpwalk and onesixtyone (the SNMP MIB files are not installed, so give object ids as numbers), smbclient, nbtscan, sslscan, testssl (the command is testssl, not testssl.sh), upnpc, avahi-browse, ldapsearch, redis-cli, mysql, mosquitto_sub and traceroute. Before testing any service that is not plain HTTP (SNMP, SMB, TLS settings, UPnP, Redis, MQTT, LDAP, databases, SSH), invoke the skill named lan-services.';
 export const TASK_SETTINGS = Object.freeze({ turbo: true, target_gate: false, coverage_enabled: true, task_mode: 'coverage', coverage_profile: 'recon_surface' });
 
 /** `targets` and `excludes` are parseTargets() results (validated); `depth` one of DEPTHS; `minutes` a whole number. */
@@ -17,7 +19,7 @@ export function buildTask({ targets, excludes = [], depth, minutes }) {
   return {
     name: `Network scan of ${targets.length} ${targets.length === 1 ? 'target' : 'targets'}`,
     description: `Security test of a private network that belongs to the person who asked for this test. Only these addresses are in scope: ${list}.${skip}`,
-    goal: `Find and report the security weaknesses of the devices at these private addresses: ${list}. ${d.focus.charAt(0).toUpperCase()}${d.focus.slice(1)}. Be gentle: scan at a modest rate, do not run denial-of-service tests, and do not change or delete anything on a device.${skip} Do not scan any other address. Report each finding with evidence.`,
+    goal: `Find and report the security weaknesses of the devices at these private addresses: ${list}. ${d.focus.charAt(0).toUpperCase()}${d.focus.slice(1)}. Be gentle: scan at a modest rate, do not run denial-of-service tests, and do not change or delete anything on a device.${skip} Do not scan any other address. Report each finding with evidence. ${TOOLS_NOTE}`,
     timeout_seconds: minutes * 60,
     ...TASK_SETTINGS,
   };
