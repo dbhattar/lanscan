@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { CONFIRM, main } from '../src/cli.js';
+import { IMAGES } from '../src/scan.js';
 import { FakeDocker, KEY } from './helpers.mjs';
 
 const ENV = { LANSCAN_API_KEY: KEY };
@@ -80,4 +81,51 @@ test('clean removes only what lanscan made and only with --yes; doctor reports p
   h = harness();
   assert.equal(await h.call(['doctor', '--provider', 'openai', '--model', 'm']), 0);
   assert.ok(!h.out.join('\n').includes(KEY));
+});
+
+test('--keep is passed to the runner, and without it the runner is told to remove everything', async () => {
+  let kept; const h = harness();
+  const call = (extra) => main([...ARGS, '--i-am-authorised', ...extra], { out: (s) => h.out.push(s), err: (s) => h.err.push(s), docker: h.docker, env: ENV, cwd: h.cwd, runner: async (plan, deps) => { kept = deps.keep; return { id: 'a', status: 'done', reason: null, targetsText: plan.targetsText, excludesText: '', depth: plan.depth, depthLabel: plan.depthLabel, minutes: plan.minutes, raw: false, model: 'm-1', modelHost: 'x', usage: null, startedAt: 1, finishedAt: 2, findings: [], report: null, activity: null }; } });
+  await call(['--keep']); assert.equal(kept, true);
+  await call([]); assert.equal(kept, false);
+});
+
+const LAN = () => ({ en0: [{ family: 'IPv4', internal: false, address: '192.168.254.20', netmask: '255.255.255.0' }] });
+
+test('doctor --target tries TCP from a container: reached, not reached, could not run; flags a target on another network; refuses ranges and public addresses without starting anything', async () => {
+  const run = async (target, result) => { const dk = new FakeDocker(); if (result) dk.probeResult = result; const h = harness({ docker: dk }); const code = await h.call(['doctor', '--provider', 'openai', '--model', 'm', '--target', target], { interfaces: LAN }); return { code, text: h.out.join('\n'), dk }; };
+  let r = await run('192.168.254.254');
+  assert.equal(r.code, 0); assert.match(r.text, /ok +the scanner container reaches 192\.168\.254\.254 \(port 80 open\)/);
+  assert.deepEqual(r.dk.calls.find(([c]) => c === 'probe').slice(1, 4), ['192.168.254.254', [80, 443, 53, 22, 445, 8080], IMAGES.scanner]);
+  r = await run('192.168.254.254', { reached: false });
+  assert.equal(r.code, 1); assert.match(r.text, /PROBLEM .*no answer from 192\.168\.254\.254/);
+  r = await run('192.168.254.254', { reached: null, detail: 'docker run failed: boom' });
+  assert.equal(r.code, 1); assert.match(r.text, /could not run: docker run failed: boom/);
+  r = await run('192.168.1.1');
+  assert.equal(r.code, 1); assert.match(r.text, /PROBLEM 192\.168\.1\.1 is not on a network this computer is on \(192\.168\.254\.0\/24\)/);
+  for (const bad of ['192.168.1.0/24', '8.8.8.8', '127.0.0.1', '1.1.1.1; rm -rf /', 'router.local']) {
+    r = await run(bad);
+    assert.equal(r.code, 1, bad); assert.match(r.text, /PROBLEM --target/, bad); assert.ok(!r.dk.calls.some(([c]) => c === 'probe'), `${bad}: nothing started`);
+  }
+  const none = harness(); await none.call(['doctor', '--provider', 'openai', '--model', 'm']);
+  assert.match(none.out.join('\n'), /doctor --target ROUTER_ADDRESS/);
+});
+
+test('scan names a target that is not on any network this computer is on, but still goes ahead; no note when it is', async () => {
+  let h = harness(); await h.call([...ARGS, '--i-am-authorised'], { interfaces: LAN });
+  assert.match(h.out.join('\n'), /Note: this computer is on 192\.168\.254\.0\/24, not on 192\.168\.1\.0\/24/);
+  assert.equal(h.runs.length, 1, 'a note, not a refusal');
+  h = harness(); await main(['scan', '192.168.254.0/24', '--provider', 'openai', '--model', 'm-1', '--i-am-authorised'], { out: (s) => h.out.push(s), err: () => {}, docker: h.docker, env: ENV, cwd: h.cwd, interfaces: LAN, runner: async (plan) => { h.runs.push(plan); return { id: 'a', status: 'done', reason: null, targetsText: '', excludesText: '', depth: 'quick', depthLabel: 'Quick', minutes: 10, raw: false, model: 'm', modelHost: 'x', usage: null, startedAt: 1, finishedAt: 2, findings: [], report: null, activity: null }; } });
+  assert.ok(!h.out.join('\n').includes('Note: this computer is on'));
+});
+
+test('scan gives the runner a progress function and ends the in-place line before anything else is printed', async () => {
+  const written = []; const lines = []; let deps;
+  const h = harness();
+  await main([...ARGS, '--i-am-authorised'], { out: (s) => lines.push(s), err: () => {}, docker: h.docker, env: ENV, cwd: h.cwd, tty: true, columns: 80, write: (s) => written.push(s),
+    runner: async (plan, d) => { deps = d; d.progress({ used: 5, budget: 10, elapsedMs: 1000 }); d.progress({ used: 6, budget: 10, elapsedMs: 2000 }); d.log('Collecting the results…'); return { id: 'a', status: 'done', reason: null, targetsText: plan.targetsText, excludesText: '', depth: 'quick', depthLabel: 'Quick', minutes: 10, raw: false, model: 'm', modelHost: 'x', usage: null, startedAt: 1, finishedAt: 2, findings: [], report: null, activity: null }; } });
+  assert.equal(typeof deps.progress, 'function');
+  assert.equal(written.filter((w) => w.startsWith('\r')).length, 2);
+  assert.equal(written.filter((w) => w === '\n').length, 1, 'the bar line is finished before the next message');
+  assert.ok(lines.includes('Collecting the results…'));
 });

@@ -22,9 +22,16 @@ COPY --from=full /usr/local/bin/nuclei /usr/local/bin/httpx /usr/local/bin/ffuf 
 COPY --from=full /opt/nuclei-templates /opt/nuclei-templates
 COPY --from=full /opt/sqlmap /opt/sqlmap
 COPY --from=full /opt/wordlists /opt/wordlists
-# Raw-packet tools (SYN scan, ARP discovery) for the unprivileged user: file capabilities on the binaries, used only when the container is started with
-# NET_RAW and NET_ADMIN in its bounding set and WITHOUT no-new-privileges (which makes the kernel ignore file capabilities). Verified as an added layer.
-RUN for b in nmap arp-scan arping; do setcap cap_net_raw,cap_net_admin+eip "$(command -v $b)"; done
+# Raw-packet tools (SYN scan, ARP discovery, ping). The package gives them file capabilities, and the kernel REFUSES to run a file whose capabilities are not
+# in the container's bounding set ("Operation not permitted"), which is the case in the default mode (every capability dropped): nmap did not run at all in a
+# live scan. So the copies in the normal directories carry no capabilities and work as an unprivileged user (connect scans, unprivileged ping), and
+# capability-bearing copies live in /opt/rawcap/bin, which the entrypoint puts first on PATH only when the container was started with NET_RAW and NET_ADMIN
+# (`lanscan scan --raw`, which also leaves out no-new-privileges, which would make the kernel ignore file capabilities).
+RUN mkdir -p /opt/rawcap/bin && for b in nmap arp-scan arping fping ping; do \
+      p="$(command -v $b)"; cp "$p" "/opt/rawcap/bin/$b"; \
+      case "$b" in fping|ping) setcap cap_net_raw+ep "/opt/rawcap/bin/$b";; *) setcap cap_net_raw,cap_net_admin+eip "/opt/rawcap/bin/$b";; esac; \
+      setcap -r "$p" 2>/dev/null || true; \
+    done
 RUN ln -s /opt/sqlmap/sqlmap.py /usr/local/bin/sqlmap && mkdir -p /etc/postgresql-common && printf 'create_main_cluster = false\n' > /etc/postgresql-common/createcluster.conf
 COPY --chmod=0755 entrypoint.sh /usr/local/bin/artex-sandbox-entrypoint.sh
 RUN mkdir -p /data/artex /app/data /app/keys && chown 10001:10001 /data/artex /app/data /app/keys && chmod 711 /data/artex
