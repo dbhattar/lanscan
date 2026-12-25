@@ -76,18 +76,38 @@ export class ArtexClient {
   }
   /**
    * Every command of the task as { commands, total }, newest first, or null. ARTEX answers 50 at a time and ignores `limit` and `offset`: only `page` works
-   * (seen in a live run: 198 commands, `limit=500` still returned 50). At most MAX_PAGES pages, so a runaway task cannot make this loop for long.
+   * (seen in a live run: 198 commands, `limit=500` still returned 50). Pages count from 0 (69 commands: no page or page=0 gives the newest 50, page=1 the other 19). At most MAX_PAGES pages, so a runaway task cannot make this loop for long.
    */
   async #commands(id) {
     const all = []; let total = null;
-    for (let page = 1; page <= MAX_PAGES; page += 1) {
+    for (let page = 0; page < MAX_PAGES; page += 1) {
       const r = await this.#get(`/api/commands?task_id=${id}&page=${page}`);
-      if (r.status !== 200 || !Array.isArray(r.json?.commands)) { if (page === 1) return null; break; }
+      if (r.status !== 200 || !Array.isArray(r.json?.commands)) { if (page === 0) return null; break; }
       all.push(...r.json.commands);
       total = Number.isInteger(r.json.total) ? r.json.total : all.length;
       if (r.json.commands.length === 0 || all.length >= total) break;
     }
     return { commands: all, total };
+  }
+  /**
+   * Makes skills visible to the agents that do the work. ARTEX seeds visibility once, at first start, and only for `api-recon`, so a skill added to the
+   * image is listed by the `Skill` tool as "unknown" until it is switched on (seen in a live run). Best effort: returns the names it switched on.
+   * The body is { agent_id (a STRING), skill_name, visible }; a number for agent_id is a 400, and a wrong key name is a 500 or a silent row with no name.
+   */
+  async enableSkills(names, agentKeys = ['worker', 'pentest']) {
+    const r = await this.#get('/api/agents');
+    const agents = Array.isArray(r.json?.agents) ? r.json.agents : [];
+    const ids = agentKeys.map((k) => agents.find((a) => a?.key === k)?.id).filter((id) => Number.isInteger(id) && id > 0);
+    const done = [];
+    for (const name of names) {
+      let ok = ids.length > 0;
+      for (const id of ids) {
+        const t = await this.request('POST', '/api/visibility/skill/toggle', { agent_id: String(id), skill_name: name, visible: true }, this.token);
+        if (t.status !== 200) ok = false;
+      }
+      if (ok) done.push(name);
+    }
+    return done;
   }
   async pause(taskId) { await this.request('POST', `/api/tasks/${encodeURIComponent(String(taskId))}/control`, { action: 'pause' }, this.token).catch(() => {}); }
 }

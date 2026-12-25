@@ -24,7 +24,7 @@ export function writeResults(baseDir, run) {
   if (run.commands) put('activity.json', `${JSON.stringify({ notice: 'Written by AI agents and by the scanned devices; not verified. Credential-like values are masked on a best-effort basis.', total: run.commands.total, shown: run.commands.items.length, commands: run.commands.items }, null, 2)}\n`);
   put('run.json', `${JSON.stringify({
     id: run.id, status: run.status, reason: run.reason, targets: run.targetsText, excluded: run.excludesText, depth: run.depth, minutes: run.minutes, raw: run.raw,
-    model: run.model, modelHost: run.modelHost, tokens: run.usage, modelUsage: run.modelUsage ?? null, startedAt: new Date(run.startedAt).toISOString(), finishedAt: new Date(run.finishedAt).toISOString(),
+    model: run.model, modelHost: run.modelHost, tokens: run.usage, modelUsage: run.modelUsage ?? null, advice: run.advice ? { answered: run.advice.answered, tokens: run.advice.tokens, error: run.advice.error ?? null } : null, startedAt: new Date(run.startedAt).toISOString(), finishedAt: new Date(run.finishedAt).toISOString(),
   }, null, 2)}\n`);
   return dir;
 }

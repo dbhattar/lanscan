@@ -7,6 +7,9 @@
 // sent back to a model.
 
 import { createHash } from 'node:crypto';
+import { mitigationFor } from './mitigations.js';
+
+export const ADVICE_NOTE = 'Written by an AI model from this finding and its evidence, and not tested on your device. Check the steps against the vendor\'s documentation before you change a setting, and scan again afterwards.';
 
 export const SEVERITIES = Object.freeze(['critical', 'high', 'medium', 'low', 'info']);
 export const MAX_FINDINGS = 200;
@@ -183,7 +186,7 @@ export function exportJson(scan, findings, extra = null) {
     scan: { id: scan.id, domain: scan.domain, profile: scan.profile, status: scan.status, reason: scan.reason, startedAt: ISO(scan.startedAt), finishedAt: ISO(scan.finishedAt) },
     notice: 'Findings come from an automated scan. Text in them was written by the scanned site and by an AI model and is not verified. Credential-like values are masked on a best-effort basis.',
     summary: tally(findings),
-    findings,
+    findings: findings.map((f) => ({ ...f, mitigation: f.mitigation ?? mitigationFor(f) })),
     ...(extra?.activity ? { activity: extra.activity } : {}),
     ...(extra?.report ? { scannerReport: extra.report } : {}),
   }, null, 2);
@@ -217,6 +220,14 @@ export function exportMarkdown(scan, findings, extra = null) {
     if (f.assets.length) lines.push('Affected:', '', ...f.assets.map((a) => `- ${span(a)}`), '');
     if (f.summary) lines.push('Summary:', '', fenced(f.summary), '');
     if (f.evidence) lines.push('Evidence:', '', fenced(f.evidence), '');
+    if (f.advice) {
+      lines.push('Mitigation for this device:', '', ...f.advice.steps.map((x, n) => `${n + 1}. ${x}`), '');
+      if (f.advice.verify) lines.push(`To check it worked: ${f.advice.verify}`, '');
+      lines.push(`> ${ADVICE_NOTE}`, '');
+    } else {
+      const m = f.mitigation ?? mitigationFor(f);
+      lines.push(`Mitigation (${m.topic}):`, '', ...m.steps.map((x) => `- ${x}`), '', `> ${m.note}`, '');
+    }
   });
   if (!findings.length) lines.push('No findings were recorded.', '');
   const a = extra?.activity;

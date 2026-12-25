@@ -12,7 +12,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stateOf } from './artex.js';
 import { activityOf, modelUsageOf, sanitiseCommands, sanitiseFindings, sanitiseReport } from './findings.js';
-import { DEPTHS, buildTask } from './task.js';
+import { DEPTHS, SKILLS, buildTask } from './task.js';
 import { textOf } from './targets.js';
 
 export const IMAGES = Object.freeze({ scanner: 'lanscan-artex:local', proxy: 'node:24-slim' });
@@ -69,6 +69,7 @@ export async function runScan(plan, deps) {
     if (!proxyPort || !(await docker.isRunning(names.llm))) throw new Failure('start_failed', `the model proxy did not start${await tail(docker, names.llm)}`);
     const budget = makeBudget(proxyPort, scanToken);
     await untilOk(() => artex.signIn({ password, readLogs: () => docker.logs(names.sbx, 300) }), { until: now() + readyMs, sleep, now, what: 'the scanner to be ready', alive: () => docker.isRunning(names.sbx) });
+    try { await artex.enableSkills(SKILLS); } catch { /* the agent can still read the skill file with a shell command */ }
 
     await artex.createTask(buildTask({ targets: plan.targets, excludes: plan.excludes, depth: plan.depth, minutes: plan.minutes }));
     run.startedAt = now();
