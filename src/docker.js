@@ -54,8 +54,8 @@ export class Docker {
   /**
    * Can a container reach `addr` (a validated private address)? Tries a TCP connection to each of `ports` from a throwaway container made from `image`,
    * on the default network, with every capability dropped. Only a connection that OPENS proves a device answered.
-   * Not ping (Docker Desktop answers ping for any address, even one that does not exist) and not "refused" (it also answers a refusal for an unused LAN
-   * address, where the Mac itself says "No route to host"); both found in live runs on Docker Desktop for Mac.
+   * Not ping (a Lima VM on its default user-space network answers ping for any address, even one that does not exist) and not "refused" (it also answers a refusal for an unused LAN
+   * address, where the Mac itself says "No route to host"); both found in live runs in a Lima VM on macOS (docs/design.md), and gone on a VM with a vmnet network.
    * { reached: true, via: 'port 80 open' }, { reached: false }, or { reached: null, detail } when the test itself could not run.
    */
   async probe(addr, ports, image, id) {

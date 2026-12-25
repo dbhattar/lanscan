@@ -1,7 +1,7 @@
 // Configuration (the key), the task text, the report files, the Docker guard and the ARTEX client's sign-in, each against its hostile inputs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync, readdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ConfigError, resolveLlm } from '../src/config.js';
@@ -276,4 +276,27 @@ test('a run creates its volumes itself, with the label, and removes them; clean 
   const probe = new Docker(async (args) => ({ stdout: lists[args[0] === 'volume' ? (args.includes('--filter') ? 'volume:filtered' : 'volume:all') : args[0]] ?? '', stderr: '' }));
   const l = await probe.leftovers();
   assert.deepEqual(l.volumes.sort(), ['lanscan-data-111111', 'lanscan-data-222222', 'lanscan-ws-222222'], 'labelled ones and the exact old names; nothing near-miss, nothing else');
+});
+
+test('scripts/*.sh parse, answer --help, refuse unknown commands, and the VM script refuses to delete without --yes before touching anything', async () => {
+  const { execFileSync, spawnSync } = await import('node:child_process');
+  const dir = new URL('../scripts/', import.meta.url).pathname;
+  for (const f of readdirSync(dir).filter((n) => n.endsWith('.sh'))) {
+    execFileSync('sh', ['-n', join(dir, f)]);
+    assert.match(readFileSync(join(dir, f), 'utf8'), /^#!\/bin\/sh\n(?:#.*\n)+set -eu\n/, `${f}: POSIX sh, a header comment, set -eu`);
+  }
+  const vm = join(dir, 'lima-vm.sh');
+  const bin = mkdtempSync(join(tmpdir(), 'lanscan-fakebin-'));
+  const log = join(bin, 'calls');
+  for (const c of ['limactl', 'docker']) writeFileSync(join(bin, c), `#!/bin/sh\necho "${c} $*" >> "${log}"\nexit 0\n`, { mode: 0o755 });
+  const run = (...a) => spawnSync('sh', [vm, ...a], { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: bin }, encoding: 'utf8' });
+  assert.equal(run('--help').status, 0); assert.match(run('--help').stdout, /lima-vm\.sh create/);
+  assert.equal(run('bogus').status, 2);
+  const d = run('delete'); assert.equal(d.status, 2); assert.match(d.stderr, /--yes/);
+  assert.ok(!existsSync(log) || !/delete/.test(readFileSync(log, 'utf8')), 'nothing was deleted without --yes');
+  assert.equal(run('load-image').status, 2, 'a source context is required');
+  assert.equal(run('env').stdout.trim(), 'export DOCKER_CONTEXT=lima-lanscan-linux');
+  const c = run('create'); assert.equal(c.status, 0, c.stderr);
+  const calls = readFileSync(log, 'utf8');
+  assert.match(calls, /limactl start --name=lanscan-linux .*--network=vzNAT --mount-none template:docker-rootful/, 'vmnet network, no host folders');
 });

@@ -47,6 +47,6 @@ Run in the Lima VM, the image started the way our runner starts a sandbox (read-
 ## Not verified
 
 - A real scan with the minimal image: no model call was made (the provider key was rejected earlier the same day), so whether the agent misses a tool it expects, or fails on a removed component, is unknown. ARTEX's own source calls `exec.LookPath` for `bash`, a browser (`sharedbrowser.go`) and custom tools; a missing browser should degrade, not fail, but that was only read, not run.
-- amd64 (only arm64 was built), Docker Desktop on macOS or Windows (the VM here is a plain Linux VM; Docker Desktop's network is NAT behind a VM and ARP discovery will not see the real LAN), Podman.
+- amd64 (only arm64 was built), Docker Desktop on macOS or Windows (not run; the VM here is a plain Linux VM; Docker Desktop's network is NAT behind a VM and ARP discovery will not see the real LAN), Podman.
 - That removing BBOT loses nothing the agent uses on private targets (BBOT's modules are mostly internet sources). Read from the Dockerfile and the module names, not measured.
 - Image size on amd64, the compressed download size, and the build from the published image digest rather than a local tag.
