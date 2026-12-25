@@ -15,7 +15,7 @@ node bin/lanscan.js doctor --provider openai --model MODEL
 node bin/lanscan.js scan 192.168.1.0/24 --exclude 192.168.1.1 --provider openai --model MODEL --depth quick
 ```
 
-You see the plan and must type a confirmation sentence. Results go to `./lanscan-reports/<time>-<id>/` (`report.md`, `findings.json`, `scanner-report.txt`, `run.json`). `lanscan clean` removes anything an interrupted run left in Docker.
+You see the plan and must type a confirmation sentence. Results go to `./lanscan-reports/<time>-<id>/` (`report.md`, `findings.json` (each finding has a `mitigation` object with general guidance, and an `advice` object with steps for that device when the advisor answered), `scanner-report.txt`, `run.json`). `lanscan clean` removes anything an interrupted run left in Docker.
 
 Only private addresses are accepted (10/8, 172.16/12, 192.168/16, fc00::/7). `--depth` sets a time limit and a model-token budget (quick 10 min and 1.05M tokens, standard 30 and 3M, deep 60 and 6M); the model tokens are counted from what the provider reports, with input the provider served from its cache counted at one tenth (an agent re-sends its whole conversation on every call, so most input is cached); a scan costs real money at your provider, so set `--budget`. `--base-url` accepts any OpenAI-compatible API, including a local model.
 
@@ -23,7 +23,9 @@ While a scan runs, one progress line (a bar with the tokens used, the budget and
 
 If a scan ends `failed` with 0 tokens, the model call was probably refused (wrong key, wrong model name, no credit). Run it again with `--keep`: the containers are stopped, not removed, and the CLI prints the `docker logs` commands. The proxy's log has one line per failed model call with the provider's status code (for example `upstream answered 403`); it never logs keys, requests or replies. Afterwards run `lanscan clean --yes`.
 
-Each run's folder holds `report.md` (findings, a notice if the scan did not finish, and a numbered list of the commands the scanner ran), `activity.json` (those commands with what each printed), `findings.json`, `scanner-report.txt` and `run.json` (including how many of the model tokens were served from the provider's cache).
+Each run's folder holds `report.md` (findings, each with mitigation steps, a notice if the scan did not finish, and a numbered list of the commands the scanner ran), `activity.json` (those commands with what each printed), `findings.json`, `scanner-report.txt` and `run.json` (including how many of the model tokens were served from the provider's cache).
+
+After the scan, one more model call (your key, your provider, no tools, counted apart from the scan budget) writes mitigation steps specific to each finding. Skip it with `--no-advice`; if it fails, the report falls back to general guidance.
 
 Before a scan, `lanscan doctor --target ADDRESS` (one private address, for example your router) checks that this computer is on that address's network and that the scanner container can open a TCP connection to it. `scan` also prints a note when a target is on none of this computer's networks, which is the usual sign of a typo (a home network is often 192.168.0.x, 192.168.1.x or 192.168.254.x).
 

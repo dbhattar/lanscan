@@ -4,6 +4,7 @@ import { networkInterfaces } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { addAdvice } from './advisor.js';
 import { ArtexClient } from './artex.js';
 import { ConfigError, resolveLlm } from './config.js';
 import { randomBytes } from 'node:crypto';
@@ -37,18 +38,19 @@ scan options:
   --model NAME        the model to use              --key-file FILE   a file only you can read (or set LANSCAN_API_KEY)
   --out DIR           where results go (default ./lanscan-reports)
   --keep              do not remove the containers when the scan ends (they are stopped, so docker logs works); lanscan clean --yes removes them
+  --no-advice         skip the mitigation step (by default one extra model call, after the scan, writes fix steps for each finding)
   --raw               allow SYN and ARP scans: adds two Linux capabilities and drops one hardening option for the scanner container
   --i-am-authorised   do not ask for the confirmation (for scripts); you are still responsible for the network you name
 
 Only private address ranges (10/8, 172.16/12, 192.168/16, fc00::/7) are accepted. Scan only networks you own or have written permission to test.`;
 
-export async function main(argv, { out = (s) => process.stdout.write(`${s}\n`), err = (s) => process.stderr.write(`${s}\n`), ask, signal, docker = new Docker(), env = process.env, runner = runScan, cwd = process.cwd(), interfaces = networkInterfaces, tty = process.stdout.isTTY === true, columns = process.stdout.columns, write = (s) => process.stdout.write(s) } = {}) {
+export async function main(argv, { advise = addAdvice, out = (s) => process.stdout.write(`${s}\n`), err = (s) => process.stderr.write(`${s}\n`), ask, signal, docker = new Docker(), env = process.env, runner = runScan, cwd = process.cwd(), interfaces = networkInterfaces, tty = process.stdout.isTTY === true, columns = process.stdout.columns, write = (s) => process.stdout.write(s) } = {}) {
   let parsed;
   try {
     parsed = parseArgs({
       args: argv, allowPositionals: true, strict: true,
       options: {
-        help: { type: 'boolean', short: 'h' }, version: { type: 'boolean' }, yes: { type: 'boolean' }, raw: { type: 'boolean' }, keep: { type: 'boolean' }, target: { type: 'string' }, 'i-am-authorised': { type: 'boolean' },
+        help: { type: 'boolean', short: 'h' }, version: { type: 'boolean' }, yes: { type: 'boolean' }, raw: { type: 'boolean' }, keep: { type: 'boolean' }, 'no-advice': { type: 'boolean' }, target: { type: 'string' }, 'i-am-authorised': { type: 'boolean' },
         exclude: { type: 'string', multiple: true }, depth: { type: 'string' }, minutes: { type: 'string' }, budget: { type: 'string' }, provider: { type: 'string' },
         'base-url': { type: 'string' }, model: { type: 'string' }, 'key-file': { type: 'string' }, out: { type: 'string' },
       },
@@ -58,7 +60,7 @@ export async function main(argv, { out = (s) => process.stdout.write(`${s}\n`), 
   if (v.version) { out(VERSION); return 0; }
   if (v.help || !cmd || cmd === 'help') { out(HELP); return cmd || v.help ? 0 : 2; }
   try {
-    if (cmd === 'scan') return await scanCommand(rest, v, { out, err, ask, signal, docker, env, runner, cwd, interfaces, tty, columns, write });
+    if (cmd === 'scan') return await scanCommand(rest, v, { advise, out, err, ask, signal, docker, env, runner, cwd, interfaces, tty, columns, write });
     if (cmd === 'setup') return await setupCommand(docker, out);
     if (cmd === 'doctor') return await doctorCommand(docker, v, env, out, interfaces);
     if (cmd === 'clean') return await cleanCommand(docker, v, out);
@@ -71,7 +73,7 @@ export async function main(argv, { out = (s) => process.stdout.write(`${s}\n`), 
 
 const whole = (s, name, lo, hi) => { if (s === undefined) return undefined; if (!/^[1-9]\d{0,9}$/.test(s) || Number(s) < lo || Number(s) > hi) throw new ConfigError(`${name} must be a whole number from ${lo} to ${hi}.`); return Number(s); };
 
-async function scanCommand(targets, v, { out, err, ask, signal, docker, env, runner, cwd, interfaces, tty, columns, write }) {
+async function scanCommand(targets, v, { advise, out, err, ask, signal, docker, env, runner, cwd, interfaces, tty, columns, write }) {
   const parsed = parseTargets(targets, v.exclude ?? []);
   const depth = v.depth ?? 'standard';
   if (!Object.hasOwn(DEPTHS, depth)) throw new ConfigError('The depth must be quick, standard or deep.');
@@ -95,6 +97,12 @@ async function scanCommand(targets, v, { out, err, ask, signal, docker, env, run
   const bar = makeProgress({ out, write, tty, columns });
   const run = await runner(plan, { docker, makeArtex: (port) => new ArtexClient({ port }), makeBudget: makeBudgetReader, keep: v.keep === true, progress: bar.update, log: (s) => { bar.end(); out(s); }, signal });
   bar.end();
+  if (run.findings.length && v['no-advice'] !== true) {
+    out('Writing mitigation steps for each finding (one model call, counted apart from the scan budget)…');
+    const r = await advise(run.findings, llm, { signal });
+    run.advice = r;
+    out(r.answered ? `  Steps written for ${r.answered} of ${run.findings.length} finding${run.findings.length === 1 ? '' : 's'}${r.tokens ? ` (${r.tokens.toLocaleString('en')} tokens)` : ''}.` : `  No specific steps (${r.error}); the report has general guidance instead.`);
+  }
   const dir = writeResults(resolve(cwd, v.out ?? 'lanscan-reports'), run);
   out(`\n${run.status === 'done' ? 'Finished' : run.status === 'stopped' ? `Stopped (${run.reason})` : `Failed (${run.reason})`}: ${run.findings.length} finding${run.findings.length === 1 ? '' : 's'}${run.usage ? `, ${run.usage.used.toLocaleString('en')} model tokens used` : ''}.`);
   out(`Results: ${dir}${run.report ? '' : '  (the scanner wrote no report)'}`);

@@ -6,6 +6,8 @@ export const DEPTHS = Object.freeze({
   deep: Object.freeze({ label: 'Deep', minutes: 60, tokens: 6_000_000, focus: 'a thorough review: find the live devices and every open service, and test each for default or weak credentials, exposed admin and file-sharing services, outdated software with known vulnerabilities, insecure web interfaces, weak encryption settings and network-level exposure' }),
 });
 /** What is installed in the scanner image (docker/Dockerfile.min), so the agent does not have to find out by trying. Fixed text; a test keeps it in step with the Dockerfile. */
+/** Skills baked into the image that the agents must be allowed to invoke (see ArtexClient.enableSkills). */
+export const SKILLS = Object.freeze(['lan-services']);
 export const TOOLS_NOTE = 'Tools installed besides nmap, nuclei, httpx, ffuf, katana, sqlmap, hydra and ssh-audit: snmpwalk and onesixtyone (the SNMP MIB files are not installed, so give object ids as numbers), smbclient, nbtscan, sslscan, testssl (the command is testssl, not testssl.sh), upnpc, avahi-browse, ldapsearch, redis-cli, mysql, mosquitto_sub and traceroute. Before testing any service that is not plain HTTP (SNMP, SMB, TLS settings, UPnP, Redis, MQTT, LDAP, databases, SSH), invoke the skill named lan-services.';
 export const TASK_SETTINGS = Object.freeze({ turbo: true, target_gate: false, coverage_enabled: true, task_mode: 'coverage', coverage_profile: 'recon_surface' });
 

@@ -30,6 +30,8 @@ export function fakeArtex({ script = ['running', 'finished'], findings = [], rep
   const a = {
     paused: false, created: null,
     async signIn() { signIns += 1; if (signIns <= failSignIn) throw new Error('not ready'); },
+    skills: null,
+    async enableSkills(names) { a.skills = names; return names; },
     async createTask(body) { a.created = body; },
     async task() { const st = script[Math.min(i++, script.length - 1)]; return { id: '1', status: st === 'finished' ? 'done' : st === 'failed' ? 'error' : 'running', tokens }; },
     async findings() { if (failFindings) throw new Error('boom'); return findings; },
