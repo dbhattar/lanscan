@@ -3,6 +3,7 @@
 //   findings.json       the same findings as data
 //   scanner-report.txt  the scanner's own report as plain text
 //   activity.json       every command the scanner ran, with what it printed (masked, bounded), when ARTEX's command list could be read
+//   devices.json        the devices the scan saw (address, guessed kind, open ports, which findings are about them), for the UI's graph
 //   run.json            what was asked and how it ended (targets, depth, model host, tokens used; never the key)
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -20,6 +21,7 @@ export function writeResults(baseDir, run) {
   const put = (name, text) => writeFileSync(join(dir, name), text, { mode: 0o600 });
   put('report.md', exportMarkdown(scan, run.findings, extra));
   put('findings.json', exportJson(scan, run.findings, extra));
+  if (run.devices) put('devices.json', `${JSON.stringify({ notice: 'Devices are worked out from what the scanner printed. The kind of each device is a guess.', devices: run.devices }, null, 2)}\n`);
   if (run.report) put('scanner-report.txt', `${run.report}\n`);
   if (run.commands) put('activity.json', `${JSON.stringify({ notice: 'Written by AI agents and by the scanned devices; not verified. Credential-like values are masked on a best-effort basis.', total: run.commands.total, shown: run.commands.items.length, commands: run.commands.items }, null, 2)}\n`);
   put('run.json', `${JSON.stringify({

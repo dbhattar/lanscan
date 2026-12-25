@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stateOf } from './artex.js';
+import { devicesFrom } from './devices.js';
 import { activityOf, modelUsageOf, sanitiseCommands, sanitiseFindings, sanitiseReport } from './findings.js';
 import { DEPTHS, SKILLS, buildTask } from './task.js';
 import { textOf } from './targets.js';
@@ -26,7 +27,7 @@ export function planOf({ parsed, depth, minutes, budget, llm, raw = false }) {
 }
 
 export async function runScan(plan, deps) {
-  const { docker, makeArtex, makeBudget, keep = false, progress = null, log = () => {}, sleep = wait, now = Date.now, signal, pollMs = 5000, readyMs = 180_000, newId = () => randomBytes(3).toString('hex') } = deps;
+  const { docker, makeArtex, makeBudget, keep = false, progress = null, onPoll = null, log = () => {}, sleep = wait, now = Date.now, signal, pollMs = 5000, readyMs = 180_000, newId = () => randomBytes(3).toString('hex') } = deps;
   const id = newId();
   const names = { net: `lanscan-net-${id}`, llm: `lanscan-llm-${id}`, sbx: `lanscan-artex-${id}`, vData: `lanscan-data-${id}`, vWs: `lanscan-ws-${id}` };
   const scanToken = randomBytes(24).toString('hex');
@@ -84,6 +85,7 @@ export async function runScan(plan, deps) {
       try { task = await artex.task(); } catch { /* retried next time */ }
       const b = await budget.read().catch(() => null);
       if (b) run.usage = { used: b.used, budget: b.budget };
+      if (onPoll && task?.id !== undefined) { try { await onPoll({ artex, task }); } catch { /* live view only: never stops the scan */ } }
       const st = task ? stateOf(task) : 'running';
       if (st === 'finished') break;
       if (st === 'failed') { ending = 'backend_failed'; break; }
@@ -104,6 +106,7 @@ export async function runScan(plan, deps) {
           const ex = await artex.extras(task.id);
           run.report = sanitiseReport(ex.report); run.commands = sanitiseCommands(ex.commands); run.activity = activityOf(ex.outcome, run.commands?.total ?? null);
           run.modelUsage = modelUsageOf(task);
+          run.devices = devicesFrom({ commands: run.commands?.items ?? [], findings: run.findings, targets: plan.targets });
         }
       } catch (e) { ending ??= 'collect_failed'; log(`  The results could not be read completely (${e.message}).`); }
     }

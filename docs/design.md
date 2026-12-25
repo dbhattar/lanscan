@@ -2,6 +2,8 @@
 
 Status 2026-12-24: the command line exists (`scan`, `setup`, `doctor`, `clean`) and is tested with fakes. It has had **one partial live run** (see "Verified"). Nothing here is a finished product.
 
+The web interface is described in [ui.md](ui.md).
+
 ## What it is
 
 `lanscan` runs the ARTEX scanner (an AI-driven penetration-testing program) in a local Docker container, against private addresses the person names, using the person's own model API key, and writes a report to a local folder. No server of ours is involved: the tool talks to Docker on the person's machine and to the model provider the person chose.
