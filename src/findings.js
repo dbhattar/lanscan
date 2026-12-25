@@ -52,12 +52,63 @@ export function sanitiseReport(raw) {
   return text === '' ? null : text;
 }
 
-/** What the scanner did, from ARTEX's outcome: two whole numbers (commands run, seconds of work) or null. Nothing else from the outcome is kept. */
-export function activityOf(raw) {
+/**
+ * What the scanner did, as two whole numbers (commands run, seconds of work) or null. ARTEX's outcome counts only some of the commands (7 where the
+ * command list held 49 in a live run), so when the list itself was read its length wins.
+ */
+export function activityOf(raw, commandsTotal = null) {
   const whole = (v) => (Number.isInteger(v) && v >= 0 && v <= 1e9 ? v : null);
-  const toolCalls = whole(raw?.tool_calls);
+  const toolCalls = whole(commandsTotal) ?? whole(raw?.tool_calls);
   const wallSeconds = whole(raw?.wall_seconds);
   return toolCalls === null && wallSeconds === null ? null : { toolCalls, wallSeconds };
+}
+
+/** The model tokens ARTEX counted for the task: whole numbers { input, cached, output } or null. `cached` is the part of `input` the provider served from its cache. */
+export function modelUsageOf(task) {
+  const t = task?.tokens;
+  const whole = (v) => (Number.isInteger(v) && v >= 0 && v <= 1e12 ? v : null);
+  const input = whole(t?.input_tokens); const output = whole(t?.output_tokens); const cached = whole(t?.cache_read_tokens);
+  return input === null && output === null ? null : { input, cached, output };
+}
+
+export const MAX_COMMANDS = 1000;
+export const MAX_LISTED = 300; // lines in report.md; activity.json holds them all
+const LIMITS_CMD = Object.freeze({ worker: 30, tool: 40, command: 2000, output: 1500 });
+/** ARTEX wraps tool output in marker lines; they say nothing about the device and are dropped. */
+const WRAPPER = /^(?:<<<(?:END_)?UNTRUSTED_OUTPUT [0-9a-f]+>>>>?|Untrusted tool output follows\..*)$/;
+
+/** The command a tool call ran: the `command` of a shell call, the path of a file write, otherwise the arguments as text. */
+function commandText(raw) {
+  if (typeof raw !== 'string') return '';
+  try {
+    const o = JSON.parse(raw);
+    if (o !== null && typeof o === 'object' && !Array.isArray(o)) {
+      if (typeof o.command === 'string') return o.command;
+      if (typeof o.file_path === 'string') return `write ${o.file_path}`;
+    }
+  } catch { /* not JSON: shown as it is */ }
+  return raw;
+}
+
+/**
+ * The commands the scanner's agents ran, from ARTEX's command list, oldest first, at most MAX_COMMANDS: { at, worker, tool, command, output, failed } as
+ * bounded plain text with credential-like values masked. The output is what the scanned devices sent back, so it is as untrusted as a finding.
+ * Returns { items, total } (total is how many ARTEX holds) or null when the list could not be read.
+ */
+export function sanitiseCommands(raw) {
+  const list = Array.isArray(raw?.commands) ? raw.commands : null;
+  if (list === null) return null;
+  const when = (t) => { const d = typeof t === 'string' ? new Date(t) : null; return d && Number.isFinite(d.getTime()) ? d.toISOString() : ''; };
+  const items = list.filter((c) => c !== null && typeof c === 'object' && !Array.isArray(c)).map((c) => ({
+    at: when(c.created_at),
+    worker: plain(c.worker, LIMITS_CMD.worker),
+    tool: plain(c.tool, LIMITS_CMD.tool),
+    command: redact(plain(commandText(c.command), LIMITS_CMD.command, { multiline: true })),
+    output: redact(plain(typeof c.output === 'string' ? c.output.split('\n').filter((l) => !WRAPPER.test(l.trim())).join('\n') : '', LIMITS_CMD.output, { multiline: true })),
+    failed: c.is_error === true,
+  })).sort((x, y) => x.at.localeCompare(y.at));
+  const total = Number.isInteger(raw.total) && raw.total >= items.length && raw.total <= 1e9 ? raw.total : items.length;
+  return { items: items.slice(0, MAX_COMMANDS), total };
 }
 
 function severityOf(v) {
@@ -138,6 +189,13 @@ export function exportJson(scan, findings, extra = null) {
   }, null, 2);
 }
 
+const NOTE = Object.freeze({
+  budget: 'it used up its model-token budget and was stopped.', time_limit: 'it reached its time limit and was stopped.', cancelled: 'it was stopped by you.',
+  backend_failed: 'the scanner could not continue (often the model service refused a call).', instance_stopped: 'the scanner stopped unexpectedly.', proxy_failed: 'the model proxy stopped unexpectedly.',
+  start_failed: 'the scanner did not start.', collect_failed: 'the results could not be read completely.',
+});
+const oneLine = (s, max) => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
+
 /** The Markdown export. Every piece of scanned text sits in a code fence or a one-line code span, so it cannot add headings, links or HTML. */
 export function exportMarkdown(scan, findings, extra = null) {
   const span = (s) => `\`${s.replace(/`/g, "'")}\``;
@@ -149,6 +207,7 @@ export function exportMarkdown(scan, findings, extra = null) {
     '',
     '> Findings come from an automated scan. Text in them was written by the scanned site and by an AI model and is not verified. Credential-like values are masked on a best-effort basis.',
     '',
+    ...(NOTE[scan.reason] ? [`> **This scan did not finish: ${NOTE[scan.reason]}** Having no findings here does not mean the network is clean.`, ''] : []),
     `${SEVERITIES.map((s) => `${t[s]} ${s}`).join(' · ')}`,
     '',
   ];
@@ -162,6 +221,13 @@ export function exportMarkdown(scan, findings, extra = null) {
   if (!findings.length) lines.push('No findings were recorded.', '');
   const a = extra?.activity;
   if (a) lines.push('## What the scanner did', '', `${a.toolCalls !== null ? `${a.toolCalls} commands and requests` : ''}${a.toolCalls !== null && a.wallSeconds !== null ? ' over ' : ''}${a.wallSeconds !== null ? `${a.wallSeconds} seconds` : ''}.`, '');
+  const c = extra?.commands;
+  if (c?.items.length) {
+    const shown = c.items.slice(0, MAX_LISTED);
+    lines.push(`The commands its agents ran, oldest first (${shown.length < c.total ? `the first ${shown.length} of ${c.total}; ` : ''}the full text and what each command printed are in activity.json). These lines were written by an AI model and are not verified.`, '');
+    shown.forEach((x, i) => lines.push(`${i + 1}. ${x.at ? `${x.at.slice(11, 19)} ` : ''}${span(x.tool || 'command')}${x.failed ? ' (failed)' : ''} ${span(oneLine(x.command, 160))}`));
+    lines.push('');
+  }
   if (extra?.report) lines.push('## Scanner report', '', 'The scanner\'s own report, as plain text. It was written by an AI model from what the site returned and is not verified.', '', fenced(extra.report), '');
   return lines.join('\n');
 }
