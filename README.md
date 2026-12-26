@@ -2,6 +2,8 @@
 
 Scan **your own** home or office network for weaknesses from the command line. It runs the [ARTEX](https://github.com/baarai/artex) AI penetration-testing scanner in a local Docker container and uses **your own** LLM API key. Nothing is sent to any service of ours; there is none.
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 > **Status: early, unreleased, partly verified.** Read [docs/design.md](docs/design.md) first, especially "What it does NOT limit". Scan only networks you own or have written permission to test.
 
 ## Use
@@ -27,7 +29,18 @@ Each run's folder holds `report.md` (findings, each with mitigation steps, a not
 
 After the scan, one more model call (your key, your provider, no tools, counted apart from the scan budget) writes mitigation steps specific to each finding. Skip it with `--no-advice`; if it fails, the report falls back to general guidance.
 
-**Web interface.** `lanscan ui` opens a local page (127.0.0.1 only) where you set the model and key, start a scan, watch an animated map of the devices it finds, read each finding with its fix, see every command the scanner ran, and view, export or delete saved reports. See [docs/ui.md](docs/ui.md) for what it protects and what is not verified. `node scripts/ui-demo.mjs` shows it without Docker or a key.
+## Web interface
+
+`node bin/lanscan.js ui` prints an address (with a one-time token) for a page that listens on 127.0.0.1 only. `--port N` picks the port, `--open` opens your browser, `--out DIR` sets where reports are kept.
+
+- **Settings:** pick a provider and model, add your key (saved write-only in a file only you can read, and never shown again) and test the connection.
+- **Scan:** targets, exclusions, depth, optional token and time limits, `--raw`, and the same typed confirmation as the command line. One scan at a time.
+- **Live view:** a progress bar and an animated map of the devices found, each with an icon for its kind (router, printer, NAS, camera, TV, phone, computer, server, smart device, unknown). The kind is a guess from open ports and names. Click a device for its ports and findings.
+- **Findings:** filter by severity, open one for the evidence and the commands run against the device, and use "Jump to the fix" for its mitigation steps.
+- **Activity:** every command the scanner ran, with what it printed.
+- **Reports:** list, open, export (Markdown, JSON, activity, scanner report) and delete saved reports.
+
+See [docs/ui.md](docs/ui.md) for what it protects and what is not verified (no full live scan through it yet; Firefox, Safari and phone screens unchecked). `node scripts/ui-demo.mjs` shows it without Docker or a key; `scripts/ui-check.mjs` is the browser check and `scripts/ui-shots.mjs` takes the screenshots used on the project page.
 
 Before a scan, `lanscan doctor --target ADDRESS` (one private address, for example your router) checks that this computer is on that address's network and that the scanner container can open a TCP connection to it. `scan` also prints a note when a target is on none of this computer's networks, which is the usual sign of a typo (a home network is often 192.168.0.x, 192.168.1.x or 192.168.254.x).
 
@@ -37,7 +50,7 @@ Before a scan, `lanscan doctor --target ADDRESS` (one private address, for examp
 npm test        # node --test; no dependencies, no Docker needed (fakes)
 ```
 
-Working rules are in [AGENTS.md](AGENTS.md). Research: [docs/research-minimal-image.md](docs/research-minimal-image.md).
+Working rules are in [AGENTS.md](AGENTS.md). `scripts/ui-check.mjs` (browser check of the web interface) needs Playwright; see its header. Research: [docs/research-minimal-image.md](docs/research-minimal-image.md).
 
 ## Tools in the scanner image
 
@@ -54,3 +67,7 @@ node bin/lanscan.js doctor --provider openrouter --model MODEL --target YOUR_ROU
 ```
 
 The VM is NAT-ed, not bridged: ARP discovery still sees only the VM's own subnet. Details and measurements: [docs/design.md](docs/design.md).
+
+## Licence
+
+[MIT](LICENSE). lanscan runs the separate [ARTEX](https://github.com/baarai/artex) scanner, which has its own licence.

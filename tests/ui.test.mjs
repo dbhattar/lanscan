@@ -1,5 +1,5 @@
 // The web interface: the device reader, the saved settings, the report store, and the server from the outside (each defence has a test that fails without it).
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
@@ -14,7 +14,10 @@ import { main } from '../src/cli.js';
 import { parseTargets } from '../src/targets.js';
 import { DEVICE_OUTPUT, fakeDocker, scriptedRunner, seedReport } from './ui-fixtures.mjs';
 
-const tmp = (p = 'lanscan-ui-') => mkdtempSync(join(tmpdir(), p));
+// Temporary folders use a prefix other than lanscan- (tests/scan.test.mjs fails on any new lanscan-* folder, and test files run in parallel) and are removed at the end.
+const made = [];
+const tmp = (p = 'uitest-') => { const d = mkdtempSync(join(tmpdir(), p)); made.push(d); return d; };
+after(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
 const SECRET = 'sk-ui-test-0123456789abcdefSECRET';
 const NET = parseTargets(['192.168.1.0/24']).targets;
 
@@ -81,7 +84,7 @@ test('reports are listed, read, exported and deleted only by an exact id inside 
   }
   assert.equal(exportReport(base, id, '../../etc/passwd'), null); assert.equal(exportReport(base, id, 'constructor'), null, 'a prototype name is not an export kind');
   assert.match(exportReport(base, id, 'md').body.toString(), /# Scan of/); assert.equal(exportReport(base, id, 'md').name, `lanscan-${id}-report.md`);
-  const outside = tmp('lanscan-outside-'); writeFileSync(join(outside, 'run.json'), '{}'); writeFileSync(join(outside, 'precious.txt'), 'keep');
+  const outside = tmp('uitest-outside-'); writeFileSync(join(outside, 'run.json'), '{}'); writeFileSync(join(outside, 'precious.txt'), 'keep');
   symlinkSync(outside, join(base, '20261225-110000-aaaaaa'));
   assert.equal(readReport(base, '20261225-110000-aaaaaa'), null, 'a symbolic link is not a report'); assert.equal(deleteReport(base, '20261225-110000-aaaaaa'), false); assert.ok(existsSync(join(outside, 'precious.txt')));
   assert.equal(listReports(base).length, 1);
@@ -95,7 +98,7 @@ test('an old report without devices.json still gets a device list worked out fro
 
 /* ---------- the server ---------- */
 async function boot(over = {}) {
-  const reportsDir = over.reportsDir ?? tmp('lanscan-rep-'); const home = tmp('lanscan-home-');
+  const reportsDir = over.reportsDir ?? tmp('uitest-rep-'); const home = tmp('uitest-home-');
   const env = { LANSCAN_HOME: home, ...(over.env ?? {}) };
   saveSettings({ provider: 'openrouter', model: 'm-1', key: SECRET }, env);
   const advised = [];
