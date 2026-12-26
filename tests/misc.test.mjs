@@ -362,19 +362,21 @@ test('every finding in report.md and findings.json carries a mitigation, chosen 
   assert.ok(!none.includes('Mitigation'), 'no finding, no mitigation section');
 });
 
-test('ArtexClient.enableSkills switches a skill on for the worker and pentest agents with agent_id as a string, and reports only what worked', async () => {
+test('ArtexClient.enableSkills switches a skill on for the worker, planner and main agents, reading ids as ARTEX sends them (strings), with agent_id as a string, and reports only what worked', async () => {
   const calls = [];
-  const mk = (toggleStatus = 200, agents = [{ key: 'worker', id: 4 }, { key: 'pentest', id: 6 }, { key: 'planner', id: 2 }]) => new ArtexClient({ port: 1, request: async (m, p, b) => {
+  const mk = (toggleStatus = 200, agents = [{ key: 'planner', id: '2' }, { key: 'mainagent', id: '3' }, { key: 'worker', id: '4' }, { key: 'pentest', id: '6' }, { key: 'reporter', id: '7' }]) => new ArtexClient({ port: 1, request: async (m, p, b) => {
     calls.push([m, p, b]);
     if (p === '/api/agents') return { status: 200, json: { agents } };
     return { status: toggleStatus, json: { ok: true } };
   } });
   assert.deepEqual(await mk().enableSkills(['lan-services']), ['lan-services']);
   const posts = calls.filter(([m]) => m === 'POST');
-  assert.deepEqual(posts.map(([, , b]) => b), [{ agent_id: '4', skill_name: 'lan-services', visible: true }, { agent_id: '6', skill_name: 'lan-services', visible: true }]);
+  assert.deepEqual(posts.map(([, , b]) => b), ['4', '2', '3'].map((agent_id) => ({ agent_id, skill_name: 'lan-services', visible: true })));
   assert.ok(posts.every(([, p]) => p === '/api/visibility/skill/toggle'));
   assert.deepEqual(await mk(500).enableSkills(['lan-services']), [], 'a refused toggle is not reported as done');
   assert.deepEqual(await mk(200, []).enableSkills(['lan-services']), [], 'no known agent, nothing to switch on');
+  assert.deepEqual(await mk(200, [{ key: 'worker', id: 4 }]).enableSkills(['lan-services']), ['lan-services'], 'a numeric id is also accepted');
+  assert.deepEqual(await mk(200, [{ key: 'worker', id: '4; DROP' }, { key: 'planner', id: '0' }]).enableSkills(['lan-services']), [], 'an id that is not a plain number is never sent');
 });
 
 test('a scan switches the image skills on before it creates the task, and a failure there does not stop the scan', async () => {
@@ -382,5 +384,5 @@ test('a scan switches the image skills on before it creates the task, and a fail
   assert.deepEqual([...SKILLS], ['lan-services']);
   const src = readFileSync(new URL('../src/scan.js', import.meta.url), 'utf8');
   assert.ok(src.indexOf('enableSkills(SKILLS)') > 0 && src.indexOf('enableSkills(SKILLS)') < src.indexOf('artex.createTask('), 'skills first, then the task');
-  assert.match(src, /try \{ await artex\.enableSkills\(SKILLS\); \} catch/);
+  assert.match(src, /await artex\.enableSkills\(SKILLS\)\.catch\(\(\) => \[\]\)/); assert.match(src, /would not switch on its lan-services skill/);
 });

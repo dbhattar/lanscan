@@ -70,7 +70,9 @@ export async function runScan(plan, deps) {
     if (!proxyPort || !(await docker.isRunning(names.llm))) throw new Failure('start_failed', `the model proxy did not start${await tail(docker, names.llm)}`);
     const budget = makeBudget(proxyPort, scanToken);
     await untilOk(() => artex.signIn({ password, readLogs: () => docker.logs(names.sbx, 300) }), { until: now() + readyMs, sleep, now, what: 'the scanner to be ready', alive: () => docker.isRunning(names.sbx) });
-    try { await artex.enableSkills(SKILLS); } catch { /* the agent can still read the skill file with a shell command */ }
+    // The agents can still read a skill's file with a shell command, so a failure here only costs a few wasted calls; say so instead of staying silent.
+    const skillsOn = await artex.enableSkills(SKILLS).catch(() => []);
+    if (skillsOn.length < SKILLS.length) log('Note: the scanner would not switch on its lan-services skill; the agents will read its file instead.');
 
     await artex.createTask(buildTask({ targets: plan.targets, excludes: plan.excludes, depth: plan.depth, minutes: plan.minutes }));
     run.startedAt = now();
