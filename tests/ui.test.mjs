@@ -6,6 +6,7 @@ import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { classify, devicesFrom, MAX_DEVICES } from '../src/devices.js';
+import { sanitiseCommands, sanitiseFindings } from '../src/findings.js';
 import { ConfigError, CONFIRM } from '../src/config.js';
 import { deleteReport, exportReport, listReports, readReport } from '../src/reports.js';
 import { forgetSettings, llmFromSettings, loadSettings, publicSettings, saveSettings } from '../src/settings.js';
@@ -96,6 +97,73 @@ test('an old report without devices.json still gets a device list worked out fro
   assert.ok(readReport(base, id).devices.length >= 5);
 });
 
+test('devices are also read from what the agents own scripts and common tools print: OPEN lines, http status lines, ip neigh, arp, masscan and nmap greppable output', () => {
+  const out = (s) => ({ command: 'python3 sweep.py', output: s });
+  const ds = devicesFrom({ targets: NET, commands: [
+    out('OPEN 192.168.1.13:443\nOPEN 192.168.1.27:80\nOPEN 192.168.1.27:631\nOPEN 8.8.8.8:53\nOPEN 10.1.1.1:22\nDONE in 3.0s, 5 open'),
+    out('== grabs/a.st: 401 https://192.168.1.14/\n== grabs/b.st: 000 http://192.168.1.15:80/\n== grabs/c.st: 200 http://192.168.1.16:8080/x'),
+    out('=== https://192.168.1.17:443/ ===\ncode=200 size=5\n=== http://192.168.1.18:80/ ===\ncode=000 size=0'),
+    out('192.168.1.20 dev eth0 lladdr aa:bb:cc:00:00:20 REACHABLE\n192.168.1.21 dev eth0 FAILED\n192.168.1.22 dev eth0 lladdr aa:bb:cc:00:00:22 FAILED\n? (192.168.1.23) at aa:bb:cc:00:00:23 on en0 ifscope [ethernet]'),
+    out('Discovered open port 554/tcp on 192.168.1.30'),
+    out('# Nmap 7.94 scan\nHost: 192.168.1.31 (cam.lan)\tStatus: Up\nHost: 192.168.1.31 (cam.lan)\tPorts: 554/open/tcp//rtsp///, 80/closed/tcp//http///'),
+  ] });
+  const by = Object.fromEntries(ds.map((d) => [d.ip, d])); const ports = (ip) => by[ip].ports.map((p) => p.port).join(',');
+  assert.equal(ports('192.168.1.27'), '80,631'); assert.equal(by['192.168.1.27'].kind, 'printer'); assert.equal(ports('192.168.1.13'), '443');
+  assert.equal(ports('192.168.1.14'), '443', 'a 401 is an answer'); assert.equal(ports('192.168.1.16'), '8080'); assert.equal(ports('192.168.1.17'), '443');
+  assert.ok(!by['192.168.1.15'] && !by['192.168.1.18'], 'status 000 means no answer'); assert.ok(!by['192.168.1.21'] && !by['192.168.1.22'], 'a failed neighbour is not a device');
+  assert.equal(by['192.168.1.20'].mac, 'AA:BB:CC:00:00:20'); assert.ok(by['192.168.1.23']); assert.equal(ports('192.168.1.30'), '554'); assert.equal(by['192.168.1.30'].kind, 'camera');
+  assert.equal(ports('192.168.1.31'), '554'); assert.equal(by['192.168.1.31'].name, 'cam.lan'); assert.equal(by['192.168.1.31'].kind, 'camera');
+  assert.ok(!by['8.8.8.8'] && !by['10.1.1.1'], 'outside the scanned networks is not a device');
+});
+
+test('a device named only in a fact an agent recorded (JSON, the address inside a sentence, a line over 300 characters) is a device, and a range or a guess is not', () => {
+  const fact = JSON.stringify({ facts: [
+    { summary: "SNMP default community 'public' exposed on HP JetDirect printer 192.168.1.27 (v1 only)", detail: 'x'.repeat(400), evidence: '192.168.1.27 [public] HP ETHERNET MULTI-ENVIRONMENT', confidence: 'observed', source: 'tool_output', outcome: 'verified', asset_ids: [4] },
+    { summary: 'no SNMP responder in 192.168.64.0/24; maybe 192.168.1.99 too', evidence: 'none', confidence: 'observed' },
+    { summary: 'the camera at 192.168.1.55 is probably there', evidence: 'guess', confidence: 'speculative' },
+    { summary: 'outside: 8.8.8.8 and 10.5.5.5', evidence: '', confidence: 'observed' },
+  ] });
+  assert.ok(fact.length > 300);
+  const ds = devicesFrom({ targets: NET, commands: [{ command: 'record_facts', output: `${fact}\nRun by: work#3\n{"ids":[7]}` }, { command: 'x', output: '{"facts": not json' }, { command: 'y', output: '{"facts":{"a":1}}' }] });
+  assert.deepEqual(ds.map((d) => d.ip), ['192.168.1.27', '192.168.1.99'].sort());
+  assert.equal(ds[0].kind, 'printer');
+});
+
+test('a device and its ports from an {"assets":[...]} record are read, including a long one that is cut in the shown output', () => {
+  const asset = { assets: [
+    { type: 'ip', ip: '192.168.1.1', open_ports: [{ port: 53, service: 'domain' }, { port: 80, service: 'http' }, { port: 5432, service: 'postgresql' }, { port: 57942, service: 'unknown' }, { port: 99999, service: 'bad' }, { port: 'x' }], description: 'Live host in 192.168.1.0/24 (likely gateway/router)' },
+    { type: 'ip', ip: '192.168.1.2', open_ports: [{ port: 22, service: 'ssh' }] },
+    { type: 'service', service_name: 'ssh', port: 22, ip: '192.168.1.3' },
+    { type: 'ip', ip: '8.8.8.8', open_ports: [{ port: 53 }] }, { type: 'ip', ip: 'not an address' }, { type: 'ip', ip: 5 }, null, 'x',
+    ...Array.from({ length: 80 }, (_, i) => ({ type: 'ip', ip: `192.168.1.${100 + i}`, open_ports: [{ port: 80, service: 'http' }], description: 'filler '.repeat(40) })),
+  ] };
+  const json = JSON.stringify(asset); assert.ok(json.length > 20_000, 'longer than the old 16,000 cap');
+  const c = sanitiseCommands({ commands: [{ command: 'record_assets', tool: 'x', output: `${json}\nRun by: work#2`, created_at: '2026-12-25T10:00:00Z' }, { command: 'bad', tool: 'x', output: '{"assets": [oops', created_at: '2026-12-25T10:01:00Z' }, { command: 'shape', tool: 'x', output: '{"assets":"no"}', created_at: '2026-12-25T10:02:00Z' }], total: 3 });
+  assert.ok(c.items[0].output.length <= 1600);
+  const ds = devicesFrom({ commands: c.items, targets: NET }); const by = Object.fromEntries(ds.map((d) => [d.ip, d]));
+  assert.equal(ds.length, 83); assert.equal(by['192.168.1.1'].ports.map((p) => p.port).join(','), '53,80,5432,57942'); assert.equal(by['192.168.1.1'].kind, 'router');
+  assert.equal(by['192.168.1.2'].ports[0].service, 'ssh'); assert.equal(by['192.168.1.3'].ports[0].port, 22); assert.ok(by['192.168.1.179'], 'the last of a long record is read'); assert.ok(!by['8.8.8.8']);
+});
+
+test('one host is one device however its address is written or how often it appears; a finding lists each asset once; an octet over 255 is no address', () => {
+  const ds = devicesFrom({ targets: NET, commands: [
+    { command: 'a', output: 'OPEN 192.168.1.27:80\nOPEN 192.168.001.027:631\nOPEN 192.168.1.027:80\nOPEN 192.168.1.300:80\nOPEN 192.168.1.256:22' },
+    { command: 'b', output: 'Nmap scan report for 192.168.1.27\nHost is up\n9100/tcp open jetdirect\n\n192.168.1.27 is alive' },
+    { command: 'c', output: `{"assets":[{"type":"ip","ip":"192.168.1.27","open_ports":[{"port":80}]},{"type":"ip","ip":"192.168.01.27"}]}` },
+  ], findings: [{ severity: 'low', name: 'n', vulnclass: 'v', assets: ['192.168.1.27', '192.168.01.27', '192.168.1.27'] }] });
+  assert.deepEqual(ds.map((d) => d.ip), ['192.168.1.27']); assert.deepEqual(ds[0].ports.map((p) => p.port), [80, 631, 9100]); assert.deepEqual(ds[0].findings, [0], 'the finding is listed once');
+  const f = sanitiseFindings([{ name: 'x', severity: 'low', assets: ['192.168.1.27', ' 192.168.1.27', 'HTTP://Host/', 'http://host/', 'other'] }]);
+  assert.deepEqual(f[0].assets, ['192.168.1.27', 'HTTP://Host/', 'other']);
+});
+
+test('a long sweep output still gives every host: the shown output is cut at 1,500 characters but the device lines are read from the whole of it, and are not saved', () => {
+  const output = Array.from({ length: 120 }, (_, i) => `OPEN 192.168.1.${100 + i}:80`).join('\n') + '\n' + 'x'.repeat(5000);
+  const c = sanitiseCommands({ commands: [{ command: 'sweep', tool: 'Bash', output, created_at: '2026-12-25T10:00:00Z' }], total: 1 });
+  assert.ok(c.items[0].output.length <= 1600, 'the shown output is short');
+  assert.equal(devicesFrom({ commands: c.items, targets: NET }).length, 120);
+  assert.ok(!JSON.stringify(c).includes('"scan"'), 'the device lines are not written into the activity file');
+});
+
 /* ---------- the server ---------- */
 async function boot(over = {}) {
   const reportsDir = over.reportsDir ?? tmp('uitest-rep-'); const home = tmp('uitest-home-');
@@ -183,6 +251,17 @@ test('Docker not running or the image missing is a clear refusal before anything
   try { const r = await b.call('POST', '/api/scan/start', START); assert.equal(r.status, 409); assert.match(r.json.error, /Docker is not running/); assert.equal((await b.call('GET', '/api/status')).json.docker, false); } finally { await b.close(); }
   b = await boot({ docker: fakeDocker({ async hasImage() { return false; } }) });
   try { const r = await b.call('POST', '/api/scan/start', START); assert.equal(r.status, 409); assert.match(r.json.error, /lanscan setup/); } finally { await b.close(); }
+});
+
+test('more commands arriving between two polls than one page holds are all read: the live map shows every device, not only the newest 50 commands', async () => {
+  let release; const gate = new Promise((r) => { release = r; });
+  const b = await boot({ runner: scriptedRunner({ steps: 1, stepMs: 5, burst: 130, hold: async () => { await gate; } }) });
+  try {
+    assert.equal((await b.call('POST', '/api/scan/start', START)).status, 202);
+    const live = await until(async () => { const v = (await b.call('GET', '/api/scan')).json; return v.devices?.length ? v : null; });
+    assert.equal(live.devices.length, 138, 'nine from nmap plus 130 swept, one address in both'); release();
+    await until(async () => (await b.call('GET', '/api/scan')).json.phase === 'done');
+  } finally { release(); await b.close(); }
 });
 
 test('a scan runs start to finish through the API: live devices and findings with mitigations, one at a time, a saved report, advice with the saved key, and deletion refused meanwhile', async () => {

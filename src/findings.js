@@ -98,6 +98,20 @@ function commandText(raw) {
  * bounded plain text with credential-like values masked. The output is what the scanned devices sent back, so it is as untrusted as a finding.
  * Returns { items, total } (total is how many ARTEX holds) or null when the list could not be read.
  */
+/** The lines of an output that can name a device (an address, a port line, a MAC line), from the first 600,000 characters, for the device map: the shown output is cut much shorter. */
+const DEVICE_LINE = /(?:\d{1,3}\.){3}\d{1,3}|^\s*\d{1,5}\/(?:tcp|udp)\s|^MAC Address|^Host is up|^\||^code=\d{3}|^\{"(?:assets|facts)"/;
+const clipText = (v, n) => (typeof v === 'string' ? v.slice(0, n) : undefined);
+/** An agent's {"assets":[...]} or {"facts":[...]} line cut down to the fields the device map reads (see src/devices.js), so a long record still fits and still parses. */
+function compactRecord(line) {
+  if (!/^\{"(?:assets|facts)"/.test(line) || line.length > 400_000) return line;
+  try {
+    const j = JSON.parse(line);
+    if (Array.isArray(j.assets)) return JSON.stringify({ assets: j.assets.slice(0, 400).map((a) => (a !== null && typeof a === 'object' ? { type: clipText(a.type, 20), ip: clipText(a.ip, 20), port: a.port, service_name: clipText(a.service_name, 30), description: clipText(a.description, 100), open_ports: Array.isArray(a.open_ports) ? a.open_ports.slice(0, 40).map((p) => (p !== null && typeof p === 'object' ? { port: p.port, service: clipText(p.service, 30) } : null)) : undefined } : null)) });
+    if (Array.isArray(j.facts)) return JSON.stringify({ facts: j.facts.slice(0, 50).map((x) => (x !== null && typeof x === 'object' ? { summary: clipText(x.summary, 300), evidence: clipText(x.evidence, 300), confidence: clipText(x.confidence, 20), outcome: clipText(x.outcome, 20) } : null)) });
+  } catch { /* not JSON: kept as it is */ }
+  return line;
+}
+const deviceLines = (text) => text.slice(0, 600_000).split('\n').filter((l) => DEVICE_LINE.test(l.slice(0, 300))).map(compactRecord).join('\n');
 export function sanitiseCommands(raw) {
   const list = Array.isArray(raw?.commands) ? raw.commands : null;
   if (list === null) return null;
@@ -109,7 +123,8 @@ export function sanitiseCommands(raw) {
     command: redact(plain(commandText(c.command), LIMITS_CMD.command, { multiline: true })),
     output: redact(plain(typeof c.output === 'string' ? c.output.split('\n').filter((l) => !WRAPPER.test(l.trim())).join('\n') : '', LIMITS_CMD.output, { multiline: true })),
     failed: c.is_error === true,
-  })).sort((x, y) => x.at.localeCompare(y.at));
+    scan: redact(plain(typeof c.output === 'string' ? deviceLines(c.output.split('\n').filter((l) => !WRAPPER.test(l.trim())).join('\n')) : '', 40_000, { multiline: true })),
+  })).map(({ scan, ...it }) => Object.defineProperty(it, 'scan', { value: scan, enumerable: false })).sort((x, y) => x.at.localeCompare(y.at));
   const total = Number.isInteger(raw.total) && raw.total >= items.length && raw.total <= 1e9 ? raw.total : items.length;
   return { items: items.slice(0, MAX_COMMANDS), total };
 }
@@ -127,7 +142,7 @@ function assetsOf(v) {
   for (const a of v) {
     const raw = typeof a === 'string' ? a : (a !== null && typeof a === 'object' ? (a.value ?? a.url ?? a.host ?? a.name) : '');
     const s = plain(raw, LIMITS.asset);
-    if (s) out.push(s);
+    if (s && !out.some((x) => x.toLowerCase() === s.toLowerCase())) out.push(s);
     if (out.length >= LIMITS.assets) break;
   }
   return out;

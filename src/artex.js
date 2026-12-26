@@ -64,9 +64,10 @@ export class ArtexClient {
     if (r.status !== 200 || r.json === null) throw new Error(`ARTEX findings returned ${r.status}`);
     return r.json;
   }
-  /** The newest 50 commands as { commands, total } or null, for the live view (one request, unlike #commands which reads every page). */
-  async recentCommands(taskId) {
-    const r = await this.#get(`/api/commands?task_id=${encodeURIComponent(String(taskId))}&page=0`);
+  /** One page (50, newest first; page 0 is the newest) of the commands as { commands, total } or null, for the live view (one request, unlike #commands which reads every page). */
+  async recentCommands(taskId, page = 0) {
+    if (!Number.isInteger(page) || page < 0 || page >= MAX_PAGES) return null;
+    const r = await this.#get(`/api/commands?task_id=${encodeURIComponent(String(taskId))}&page=${page}`);
     return r.status === 200 && Array.isArray(r.json?.commands) ? { commands: r.json.commands, total: Number.isInteger(r.json.total) ? r.json.total : r.json.commands.length } : null;
   }
   /** Best effort: the report text, the outcome and the commands the agents ran (with their output), each null when they cannot be read. */
