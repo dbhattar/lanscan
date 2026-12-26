@@ -183,6 +183,16 @@ function resultsView({ live, extraTabs = [] }) {
     else if (st.tab === 'log') pane.append(h('pre', null, data.log.join('\n') || 'Nothing yet.'));
     else { const x = extraTabs.find((t) => t.key === st.tab); if (x) pane.append(x.render()); }
   }
+  /** A finding's assets with each device once (10.0.0.5, http://10.0.0.5:80/ and 10.0.0.05 are one device) and each other asset once. */
+  function affected(assets) {
+    const seen = new Set(); const out = [];
+    for (const a of assets) {
+      const raw = (/(\d{1,3}(?:\.\d{1,3}){3})/.exec(a) ?? [])[1]; const parts = raw ? raw.split('.').map(Number) : [];
+      const ip = parts.length === 4 && parts.every((n) => n <= 255) ? parts.join('.') : null; const dv = ip ? data.devices.find((d) => d.ip === ip) : null;
+      const key = dv ? ip : a.trim().toLowerCase(); if (seen.has(key)) continue; seen.add(key); out.push({ a, ip, dv });
+    }
+    return out;
+  }
   let side;
   function networkPane() {
     side = h('div', { class: 'card panel' });
@@ -196,7 +206,7 @@ function resultsView({ live, extraTabs = [] }) {
   function drawSide() {
     if (!side) return; clear(side);
     const d = data.devices.find((x) => x.ip === st.dev);
-    if (!d) { add(side, [h('h3', null, 'Devices'), h('p', { class: 'small mute' }, data.devices.length ? 'Click a device to see what the scan learned about it, and any findings.' : (data.live ? 'Looking for devices… they appear here as the scanner finds them.' : 'No devices were recorded for this scan.')), data.live ? null : h('p', { class: 'small mute' }, 'Devices are worked out from what the scanner printed; the type of each is a guess.')]); return; }
+    if (!d) { add(side, [h('h3', null, 'Devices'), data.devices.length > 51 ? h('p', { class: 'small' }, `The map draws up to 50 devices. All ${data.devices.length} are in the table below.`) : null, h('p', { class: 'small mute' }, data.devices.length ? 'Click a device to see what the scan learned about it, and any findings.' : (data.live ? 'Looking for devices… they appear here as the scanner finds them.' : 'No devices were recorded for this scan.')), data.live ? null : h('p', { class: 'small mute' }, 'Devices are worked out from what the scanner printed; the type of each is a guess.')]); return; }
     add(side, [h('h3', null, h('span', { class: 'mono' }, d.ip)), h('p', { class: 'small mute' }, `Looks like: ${KIND_LABEL[d.kind] ?? d.kind} (a guess from open ports and names)`),
       h('dl', { class: 'kv small' }, ...[['Name', d.name], ['Vendor', d.vendor], ['MAC', d.mac]].filter((x) => x[1]).flatMap(([k, v]) => [h('dt', null, k), h('dd', { class: 'mono' }, v)])),
       d.ports.length ? h('table', { class: 'small' }, h('tbody', null, d.ports.map((p) => h('tr', null, h('td', { class: 'mono' }, `${p.port}/${p.proto}`), h('td', null, `${p.service} ${p.version}`.trim()))))) : h('p', { class: 'small mute' }, 'No open ports recorded.'),
@@ -218,7 +228,7 @@ function resultsView({ live, extraTabs = [] }) {
       h('div', { class: 'row' }, sevBadge(f.severity), h('h2', { class: 'grow' }, f.name), fix ? h('button', { type: 'button', class: 'primary', onclick: () => fix.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' }) }, 'Jump to the fix') : null),
       h('div', { class: 'row small mute' }, f.vulnclass ? h('span', null, `Class: ${f.vulnclass}`) : null, h('span', null, `Status: ${f.status}`), h('span', null, `Verification: ${f.verification}`)),
       f.summary ? h('div', null, h('h3', null, 'What was found'), h('p', { class: 'pre-wrap' }, f.summary)) : null,
-      f.assets.length ? h('div', null, h('h3', null, 'Affected'), h('div', { class: 'row' }, f.assets.map((a) => { const ip = (/(\d{1,3}(?:\.\d{1,3}){3})/.exec(a) ?? [])[1]; const dv = ip && data.devices.find((d) => d.ip === ip); return dv ? h('button', { type: 'button', onclick: () => go('network', { dev: ip }) }, icon(dv.kind), ` ${a}`) : h('span', { class: 'tag' }, a); }))) : null,
+      f.assets.length ? h('div', null, h('h3', null, 'Affected'), h('div', { class: 'row' }, affected(f.assets).map(({ a, ip, dv }) => (dv ? h('button', { type: 'button', onclick: () => go('network', { dev: ip }) }, icon(dv.kind), ` ${a}`) : h('span', { class: 'tag' }, a))))) : null,
       fix,
       f.evidence ? h('div', null, h('h3', null, 'Evidence'), h('p', { class: 'small mute' }, 'Quoted from what the scanner saw. Text from a device is shown as is and is not verified.'), h('pre', null, f.evidence)) : null,
       rel,

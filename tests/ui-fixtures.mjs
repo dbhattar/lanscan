@@ -24,14 +24,16 @@ export const RAW_FINDINGS = [
 ];
 
 /** A runner that plays a scan: devices and a finding appear over a few polls, then it finishes and saves a report like the real one. */
-export function scriptedRunner({ steps = 4, stepMs = 20, hold = null, failWith = null } = {}) {
+/** `burst`: that many more commands, each printing one `OPEN 192.168.1.N:80` line of an agent's own sweep script, all shown at once (more than one page of 50). */
+export function scriptedRunner({ steps = 4, stepMs = 20, hold = null, failWith = null, burst = 0 } = {}) {
   return async (plan, deps) => {
     const raw = rawCommands(); let shown = 0;
+    for (let i = 0; i < burst; i += 1) raw.push({ id: 1000 + i, worker: 'worker-2', tool: 'Bash', command: JSON.stringify({ command: `python3 sweep.py ${i}` }), output: `OPEN 192.168.1.${101 + i}:80\n`, is_error: false, created_at: new Date(1_700_000_000_000 + (100 + i) * 1000).toISOString() });
     deps.log('Starting a private network and the model proxy…');
     for (let i = 1; i <= steps; i += 1) {
       if (deps.signal?.aborted) { return finish(plan, 'stopped', 'cancelled'); }
       shown = Math.ceil((raw.length * i) / steps);
-      const artex = { async findings() { return i >= 2 ? RAW_FINDINGS.slice(0, i >= 3 ? 2 : 1) : []; }, async recentCommands() { return { commands: raw.slice(0, shown).reverse(), total: shown }; } };
+      const artex = { async findings() { return i >= 2 ? RAW_FINDINGS.slice(0, i >= 3 ? 2 : 1) : []; }, async recentCommands(_id, page = 0) { return { commands: raw.slice(0, shown).reverse().slice(page * 50, page * 50 + 50), total: shown }; } };
       deps.progress?.({ used: Math.round((plan.budget * i) / (steps + 1)), budget: plan.budget, elapsedMs: i * 30_000 });
       await deps.onPoll?.({ artex, task: { id: '1' } });
       if (hold) await hold(i);

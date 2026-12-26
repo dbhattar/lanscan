@@ -1,10 +1,11 @@
 /**
- * The devices a scan saw, for the graph in the UI, worked out from what the scanner printed (nmap, arp-scan, fping, nbtscan, onesixtyone output) and from the
- * addresses in the findings. This is a best-effort reading of text that devices and an AI model wrote, so:
+ * The devices a scan saw, for the graph in the UI, worked out from what the scanner printed (nmap, arp-scan, fping, nbtscan, onesixtyone output, plus the lines
+ * the AI agents' own scripts and common tools print and the facts and assets they record as JSON: `OPEN ip:port`, http status lines, `ip neigh`, `arp -a`, masscan, nmap greppable) and from the addresses in the findings. This is a best-effort reading of text that devices and an AI model wrote, so:
  *  - only private IPv4 addresses inside the scan's targets become devices (a banner cannot add a node for an address the scan was not pointed at);
  *  - the kind (router, printer, ...) is a guess from ports and words, shown as a guess, and never decides anything but the icon;
  *  - every piece of text is cut to length, and the UI draws it with textContent only.
- * It sees at most what sanitiseCommands kept (each output cut to 1,500 characters), so a very long nmap result can show fewer ports than the scan found.
+ * Each command carries `scan`, the device-bearing lines of its whole output (up to 8,000 characters; not saved), because the shown `output` is cut to 1,500 characters
+ * and a long sweep would lose its later hosts. A format this file does not know is not read: add it here, with a test.
  */
 export const KINDS = Object.freeze(['router', 'printer', 'nas', 'camera', 'media', 'phone', 'computer', 'server', 'iot', 'unknown']);
 export const MAX_DEVICES = 256;
@@ -15,6 +16,46 @@ const isPrivate = (ip) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip
 const toInt = (ip) => ip.split('.').reduce((a, o) => a * 256 + Number(o), 0);
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const word = (s, n) => clip(String(s ?? '').replace(/[^\x20-\x7e]/g, '').trim(), n);
+
+const IP = '((?:\\d{1,3}\\.){3}\\d{1,3})';
+const PORT_NAMES = { 21: 'ftp', 22: 'ssh', 23: 'telnet', 25: 'smtp', 53: 'domain', 80: 'http', 139: 'netbios-ssn', 443: 'https', 445: 'microsoft-ds', 515: 'printer', 554: 'rtsp', 631: 'ipp', 1883: 'mqtt', 1900: 'upnp', 3389: 'ms-wbt-server', 5900: 'vnc', 8008: 'http', 8080: 'http-proxy', 8443: 'https-alt', 9100: 'jetdirect' };
+
+/**
+ * An agent records what it saw as one JSON line {"facts":[{summary, evidence, confidence, outcome}]}, with the address inside a sentence. The addresses in the summary and
+ * evidence of a fact that is observed or verified are devices; a range (192.168.64.0/24) is not an address. Anything that is not that shape gives [].
+ */
+function factHosts(raw) {
+  if (!raw.startsWith('{"facts"') || raw.length > 60_000) return [];
+  let j; try { j = JSON.parse(raw); } catch { return []; }
+  if (!Array.isArray(j?.facts)) return [];
+  const out = [];
+  for (const f of j.facts.slice(0, 50)) {
+    if (f === null || typeof f !== 'object' || !(f.confidence === 'observed' || f.outcome === 'verified')) continue;
+    const text = `${typeof f.summary === 'string' ? f.summary : ''} ${typeof f.evidence === 'string' ? f.evidence : ''}`;
+    for (const ip of text.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b(?![\d/])/g) ?? []) out.push([ip, typeof f.summary === 'string' ? f.summary : '']);
+  }
+  return out;
+}
+
+/**
+ * An agent also records {"assets":[{type:"ip", ip, open_ports:[{port, service}], description}, {type:"service", ip, port, service_name | url}]}. Each asset with a private
+ * address is a device, and its open ports and service entries are ports. Anything that is not that shape gives [].
+ */
+function assetHosts(raw) {
+  if (!raw.startsWith('{"assets"') || raw.length > 120_000) return [];
+  let j; try { j = JSON.parse(raw); } catch { return []; }
+  if (!Array.isArray(j?.assets)) return [];
+  const isPort = (n) => Number.isInteger(n) && n >= 1 && n <= 65535;
+  const out = [];
+  for (const a of j.assets.slice(0, 400)) {
+    if (a === null || typeof a !== 'object' || typeof a.ip !== 'string' || !/^(?:\d{1,3}\.){3}\d{1,3}$/.test(a.ip)) continue;
+    const ports = [];
+    for (const p of Array.isArray(a.open_ports) ? a.open_ports.slice(0, MAX_PORTS) : []) if (p !== null && typeof p === 'object' && isPort(p.port)) ports.push([p.port, typeof p.service === 'string' && p.service !== 'unknown' ? p.service : '']);
+    if (isPort(a.port)) ports.push([a.port, typeof a.service_name === 'string' && a.service_name !== 'unknown' ? a.service_name : '']);
+    out.push({ ip: a.ip, ports, why: typeof a.description === 'string' ? a.description : '' });
+  }
+  return out;
+}
 
 /** Rules in order; the first that matches wins. `ports` is a Set of numbers, `t` the lower-cased words seen for the device. */
 const RULES = [
@@ -36,10 +77,22 @@ export function classify(ports, words, gateway) {
   return 'unknown';
 }
 
-function entry(map, ip) {
+/** 192.168.001.010 and 192.168.1.10 are one host; an octet over 255 is not an address. */
+function canon(ip) {
+  const o = String(ip).split('.').map((x) => (/^\d{1,3}$/.test(x) ? Number(x) : NaN));
+  return o.length === 4 && o.every((n) => n <= 255) ? o.join('.') : null;
+}
+function entry(map, raw) {
+  const ip = canon(raw); if (ip === null) return null;
   let d = map.get(ip);
   if (!d && map.size < MAX_DEVICES) { d = { ip, name: '', mac: '', vendor: '', ports: new Map(), hint: [], alive: false }; map.set(ip, d); }
   return d ?? null;
+}
+function addPort(d, port, proto, service = '', version = '') {
+  if (!d || d.ports.size >= MAX_PORTS || !(port >= 1 && port <= 65535)) return;
+  d.alive = true;
+  const key = `${port}/${proto}`; const old = d.ports.get(key);
+  d.ports.set(key, { port, proto, service: word(service || old?.service || PORT_NAMES[port] || '', 30), version: word(version || old?.version || '', 80) });
 }
 const addHint = (d, line) => { if (d && d.hint.join(' ').length < MAX_HINT) d.hint.push(clip(line.trim(), 160)); };
 
@@ -48,13 +101,15 @@ const addHint = (d, line) => { if (d && d.hint.join(' ').length < MAX_HINT) d.hi
  * `commands` is sanitiseCommands().items, `findings` sanitiseFindings(), `targets` parseTargets().targets (each { family, first, last }) or null to accept any private address.
  */
 export function devicesFrom({ commands = [], findings = [], targets = null } = {}) {
-  const inScope = (ip) => isPrivate(ip) && (!targets || targets.some((t) => t.family === 4 && BigInt(toInt(ip)) >= BigInt(t.first) && BigInt(toInt(ip)) <= BigInt(t.last)));
+  const inScope = (raw) => { const ip = canon(raw); return ip !== null && isPrivate(ip) && (!targets || targets.some((t) => t.family === 4 && BigInt(toInt(ip)) >= BigInt(t.first) && BigInt(toInt(ip)) <= BigInt(t.last))); };
   const map = new Map();
   for (const c of commands) {
-    const lines = String(c.output ?? '').split('\n');
-    let cur = null;
+    const lines = String(c.scan ?? c.output ?? '').split('\n');
+    let cur = null; let pend = null;
     for (const raw of lines) {
       const line = raw.slice(0, 300);
+      if (raw.startsWith('{"assets"')) { for (const a of assetHosts(raw)) { if (inScope(a.ip)) { const dev = entry(map, a.ip); if (dev) { dev.alive = true; for (const [p, sv] of a.ports) addPort(dev, p, 'tcp', sv); addHint(dev, a.why); } } } continue; }
+      if (raw.startsWith('{"facts"')) { for (const [ip, why] of factHosts(raw)) { if (inScope(ip)) { const dev = entry(map, ip); if (dev) { dev.alive = true; addHint(dev, why); } } } continue; }
       let m = /^Nmap scan report for (?:(\S+) \()?((?:\d{1,3}\.){3}\d{1,3})\)?\s*$/.exec(line);
       if (m) { cur = inScope(m[2]) ? entry(map, m[2]) : null; if (cur) { if (m[1]) cur.name = word(m[1], 80); addHint(cur, m[1] ?? ''); } continue; }
       if (cur) {
@@ -66,6 +121,29 @@ export function devicesFrom({ commands = [], findings = [], targets = null } = {
         if (/^\s*$/.test(line)) { cur = null; continue; }
         if (/^\|/.test(line)) { addHint(cur, line.replace(/^\|[_ ]*/, '')); continue; }
       }
+      // what the agents' own scripts and common tools print, one fact per line
+      m = new RegExp(`^OPEN\\s+${IP}:(\\d{1,5})\\b`, 'i').exec(line) ?? new RegExp(`^${IP}:(\\d{1,5})\\s+open\\b`, 'i').exec(line);
+      if (m) { if (inScope(m[1])) addPort(entry(map, m[1]), Number(m[2]), 'tcp'); continue; }
+      m = new RegExp(`^Discovered open port (\\d{1,5})/(tcp|udp) on ${IP}`).exec(line);
+      if (m) { if (inScope(m[3])) addPort(entry(map, m[3]), Number(m[1]), m[2]); continue; }
+      m = new RegExp(`^Host: ${IP} \\(([^)]{0,80})\\)\\s+(Status: Up|Ports: (.*))`).exec(line);
+      if (m) {
+        if (inScope(m[1])) {
+          const d = entry(map, m[1]);
+          if (d) { d.alive = true; if (m[2]) d.name ||= word(m[2], 80); for (const p of (m[4] ?? '').split(',')) { const q = /^\s*(\d{1,5})\/open\/(tcp|udp)\/\/([^/]*)\/\/([^/]*)/.exec(p); if (q) addPort(d, Number(q[1]), q[2], q[3], q[4]); } }
+        }
+        continue;
+      }
+      m = new RegExp(`^${IP}\\s+dev\\s+\\S+\\s+lladdr\\s+((?:[0-9a-f]{2}:){5}[0-9a-f]{2})\\s+(\\w+)`, 'i').exec(line);
+      if (m) { if (inScope(m[1]) && !/^(FAILED|INCOMPLETE)$/i.test(m[3])) { const d = entry(map, m[1]); if (d) { d.alive = true; d.mac ||= m[2].toUpperCase(); } } continue; }
+      m = new RegExp(`\\(${IP}\\) at ((?:[0-9a-f]{1,2}:){5}[0-9a-f]{1,2})\\b`, 'i').exec(line);
+      if (m) { if (inScope(m[1])) { const d = entry(map, m[1]); if (d) { d.alive = true; d.mac ||= m[2].toUpperCase(); } } continue; }
+      m = new RegExp(`^=+\\s*(https?)://${IP}(?::(\\d{1,5}))?\\S*\\s*=+$`).exec(line);
+      if (m) { pend = { scheme: m[1], ip: m[2], port: m[3] }; continue; }
+      m = /^code=(\d{3})\b/.exec(line);
+      if (m && pend) { const p = pend; pend = null; if (m[1] !== '000' && inScope(p.ip)) addPort(entry(map, p.ip), Number(p.port ?? (p.scheme === 'https' ? 443 : 80)), 'tcp', p.scheme === 'https' ? 'https' : 'http'); continue; }
+      m = new RegExp(`\\b([1-5]\\d\\d)\\s+(https?)://${IP}(?::(\\d{1,5}))?(?:[/\\s]|$)`).exec(line);
+      if (m) { if (inScope(m[3])) addPort(entry(map, m[3]), Number(m[4] ?? (m[2] === 'https' ? 443 : 80)), 'tcp', m[2] === 'https' ? 'https' : 'http'); continue; }
       // one device per line in the other tools: arp-scan "IP<TAB>MAC<TAB>vendor", fping "IP is alive", nbtscan "IP NAME ...", onesixtyone "IP [community] text"
       m = /^((?:\d{1,3}\.){3}\d{1,3})\s+((?:[0-9a-f]{2}:){5}[0-9a-f]{2})\s+(.{1,80})$/i.exec(line);
       if (m && inScope(m[1])) { const d = entry(map, m[1]); if (d) { d.alive = true; d.mac = m[2].toUpperCase(); d.vendor = word(m[3], 60); addHint(d, m[3]); } continue; }

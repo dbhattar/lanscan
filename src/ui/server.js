@@ -83,8 +83,15 @@ function createScanManager({ docker, reportsDir, env, runner, advise, makeArtex,
       if (st !== mine) return;
       mine.phase = 'running';
       const f = sanitiseFindings(await artex.findings(task.id)); mine.findings = f;
-      const raw = await artex.recentCommands(task.id);
+      let raw = await artex.recentCommands(task.id);
+      // Each poll reads the newest 50. When more than that came in since the last poll (a fast sweep), read the older pages too, so no command is skipped.
+      for (let page = 1; raw && page < 6 && raw.total - (mine.seenTotal ?? 0) > raw.commands.length; page += 1) {
+        const more = await artex.recentCommands(task.id, page);
+        if (!more || more.commands.length === 0) break;
+        raw = { commands: [...raw.commands, ...more.commands], total: raw.total };
+      }
       if (raw) {
+        mine.seenTotal = raw.total;
         const c = sanitiseCommands(raw);
         for (const it of c.items) { const k = `${it.at}|${it.worker}|${it.command}`; if (!mine.commands.has(k) && mine.commands.size < 1000) mine.commands.set(k, it); }
         mine.activityTotal = c.total;
