@@ -34,6 +34,15 @@ test('a scan that finishes returns sanitised findings, the report and the activi
   assert.ok(artex.created.goal.includes('192.168.1.0/24') && artex.created.goal.includes('Never touch these addresses: 192.168.1.1'));
 });
 
+test('when the scanner will not switch the image skill on, the scan still runs and the log says so; when it does, there is no such note', async () => {
+  const refuse = fakeArtex(); refuse.enableSkills = async () => []; const boom = fakeArtex(); boom.enableSkills = async () => { throw new Error('boom'); };
+  for (const artex of [refuse, boom]) {
+    const { run, logs } = await go({ artex }); assert.equal(run.status, 'done');
+    assert.ok(logs.some((l) => /would not switch on its lan-services skill/.test(l)), 'the note is in the log');
+  }
+  const ok = await go(); assert.ok(!ok.logs.some((l) => /lan-services/.test(l)));
+});
+
 test('the real key reaches only the proxy container, by file copy: never an argument, never the scanner, never the task', async () => {
   const before = new Set(readdirSync(tmpdir()));
   const { docker, artex } = await go();

@@ -100,15 +100,16 @@ export class ArtexClient {
    * image is listed by the `Skill` tool as "unknown" until it is switched on (seen in a live run). Best effort: returns the names it switched on.
    * The body is { agent_id (a STRING), skill_name, visible }; a number for agent_id is a 400, and a wrong key name is a 500 or a silent row with no name.
    */
-  async enableSkills(names, agentKeys = ['worker', 'pentest']) {
+  async enableSkills(names, agentKeys = ['worker', 'planner', 'mainagent']) {
     const r = await this.#get('/api/agents');
     const agents = Array.isArray(r.json?.agents) ? r.json.agents : [];
-    const ids = agentKeys.map((k) => agents.find((a) => a?.key === k)?.id).filter((id) => Number.isInteger(id) && id > 0);
+    // ARTEX 0.7.2 answers ids as strings ("id":"4"); accept a number too.
+    const ids = agentKeys.map((k) => agents.find((a) => a?.key === k)?.id).map((id) => (typeof id === 'string' && /^[1-9]\d{0,5}$/.test(id) ? id : (Number.isInteger(id) && id > 0 ? String(id) : null))).filter((id) => id !== null);
     const done = [];
     for (const name of names) {
       let ok = ids.length > 0;
       for (const id of ids) {
-        const t = await this.request('POST', '/api/visibility/skill/toggle', { agent_id: String(id), skill_name: name, visible: true }, this.token);
+        const t = await this.request('POST', '/api/visibility/skill/toggle', { agent_id: id, skill_name: name, visible: true }, this.token);
         if (t.status !== 200) ok = false;
       }
       if (ok) done.push(name);
