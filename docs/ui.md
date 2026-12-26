@@ -70,7 +70,7 @@ flowchart LR
 
 - A live scan through the UI with real Docker and a real model: everything above uses the fake runner. The live view's reading of ARTEX's `/api/commands?page=0` and `/api/exploration/findings` is the same call the command line makes at the end, but running it every 3 seconds against a real scan is untested (cost and load on ARTEX unknown).
 - Device typing against real nmap output from many kinds of devices; the rules are written from known banners, not measured.
-- Dark mode, Firefox and Safari, a small phone screen, and keyboard-only use beyond tab order and focus rings.
+- Dark mode beyond two screenshots (finished scan, findings), Firefox and Safari, a small phone screen, and keyboard-only use beyond tab order and focus rings.
 - Automatic mutation checks (removing each defence and seeing a test fail) were not run for the UI: the tool that would have edited the source files in a loop was blocked by this environment's permission check, so each defence's test was written against the checklist but not shown to fail without the defence.
 - The token is printed in the terminal and so ends up in scrollback; it lasts until `lanscan ui` stops. Use `--open` to avoid copying it by hand.
 - Anyone who can run commands as the same user can read the saved key file; that is the same trust boundary as `--key-file`.
@@ -79,3 +79,4 @@ flowchart LR
 
 - `scripts/ui-demo.mjs`: runs the interface with a fake scanner so you can look at it without Docker or a key.
 - `scripts/ui-check.mjs`: the browser check above (needs the `playwright` package and Chromium; see the comment at the top).
+- `scripts/ui-shots.mjs OUTDIR`: takes the screenshots used on the project page (light and dark, fake scanner, invented data). The dark-mode pages were looked at once (the finished scan and the findings page) and drew correctly; the others were not; they are not part of `ui-check.mjs`.
